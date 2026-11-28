@@ -242,7 +242,8 @@ class TestSCC14Families(ControllerTest):
     t = self.step(-0.10)
     self.assertAlmostEqual(t.actual_accel, -0.34)
 
-    # Launch / positive accel: zero brake offset
+    # Positive accel above launch fadeout: zero brake/launch/deadband offset
+    self.CS.out.vEgo = 2.5
     t = self.step(0.50)
     self.assertAlmostEqual(t.actual_accel, 0.50)
 
@@ -255,6 +256,42 @@ class TestSCC14Families(ControllerTest):
     self.drive("GENESIS_G70")
     self.CS.out.vEgo = 1.0
     self.assertAlmostEqual(self.step(-0.50).actual_accel, -0.50)
+
+  def test_launch_and_low_accel_offset_stinger(self):
+    self.drive("KIA_STINGER")
+    # At standstill: ignore tiny noise <= 0.02, ramp up launch_accel_offset across 0.02..0.12
+    self.CS.out.vEgo = 0.0
+    self.assertAlmostEqual(self.step(0.02).actual_accel, 0.02)
+    self.assertAlmostEqual(self.step(0.07).actual_accel, 0.295)
+    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.57)
+    # Clipped strictly to CarControllerParams.ACCEL_MAX (2.0)
+    self.assertAlmostEqual(self.step(1.80).actual_accel, 2.0)
+
+    # Standstill hold (StopReq=1): never injects launch offset
+    t = self.step(0.20, LongCtrlState.stopping)
+    self.assertEqual((t.stopping, t.desired_accel, t.actual_accel), (True, 0.0, 0.0))
+
+    # Speed fadeout across 0.5..1.8 m/s
+    self.CS.out.vEgo = 1.15
+    self.assertAlmostEqual(self.step(0.50).actual_accel, 0.725)
+    self.CS.out.vEgo = 1.8
+    self.assertAlmostEqual(self.step(0.50).actual_accel, 0.50)
+
+    # Cruise speeds: low_accel_deadband_offset fills +0.02..+0.50 and leaves >= 0.50 untouched
+    self.CS.out.vEgo = 10.0
+    self.assertAlmostEqual(self.step(0.02).actual_accel, 0.02)
+    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.20)
+    self.assertAlmostEqual(self.step(0.25).actual_accel, 0.33)
+    self.assertAlmostEqual(self.step(0.375).actual_accel, 0.415)
+    self.assertAlmostEqual(self.step(0.50).actual_accel, 0.50)
+    self.assertAlmostEqual(self.step(1.50).actual_accel, 1.50)
+
+    # Other SCC14Family.NONE cars remain unaffected
+    self.drive("GENESIS_G70")
+    self.CS.out.vEgo = 0.0
+    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.12)
+    self.CS.out.vEgo = 10.0
+    self.assertAlmostEqual(self.step(0.25).actual_accel, 0.25)
 
   def test_stepped(self):
     self.drive("HYUNDAI_TUCSON_4TH_GEN", cp_flags=HyundaiFlags.CANFD)

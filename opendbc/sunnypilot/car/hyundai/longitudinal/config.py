@@ -29,6 +29,8 @@ class CarTuningConfig:
   stepped_jerk: tuple[float, float, float, float] = (0.7, 1.8, 1.6, 1.0)  # STEPPED: upper, lower accelerating; upper, lower braking
   canfd_band: tuple[float, float] = (0.0, 0.0)  # CAN-FD: upper, lower with a lead
   low_speed_brake_offset: float = 0.0  # m/s^2 added to braking below ~8 km/h to overcome AT idle creep
+  launch_accel_offset: float = 0.0  # m/s^2 added near standstill to clear ESC standstill-hold release deadband
+  low_accel_deadband_offset: float = 0.0  # m/s^2 added to light positive accel (+0.05..+0.30) to linearize throttle deadband
 
 
 # Default configurations for different car types
@@ -78,7 +80,12 @@ CAR_SPECIFIC_CONFIGS: dict[str, CarTuningConfig] = {
   CAR.KIA_OPTIMA_G4_FL: CarTuningConfig(scc14=SCC14Family.NONE),
   CAR.KIA_OPTIMA_H_G4_FL: CarTuningConfig(scc14=SCC14Family.NONE),
   CAR.KIA_SORENTO: CarTuningConfig(scc14=SCC14Family.NONE),
-  CAR.KIA_STINGER: CarTuningConfig(scc14=SCC14Family.NONE, low_speed_brake_offset=0.60),
+  CAR.KIA_STINGER: CarTuningConfig(
+    scc14=SCC14Family.NONE,
+    low_speed_brake_offset=0.60,
+    launch_accel_offset=0.45,
+    low_accel_deadband_offset=0.08,
+  ),
   CAR.HYUNDAI_STARIA_4TH_GEN: CarTuningConfig(jerk_upper_floor=0.5),
   CAR.KIA_EV6: CarTuningConfig(scc14=SCC14Family.STEPPED, stepped_jerk=(0.5, 2.0, 0.5, 0.6)),
   CAR.KIA_CARNIVAL_4TH_GEN: CarTuningConfig(jerk_upper_floor=0.5, jerk_lower_floor=(0.5, 1.5)),

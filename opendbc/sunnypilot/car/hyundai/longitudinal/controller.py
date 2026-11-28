@@ -41,6 +41,13 @@ ISO_JERK_LOWER_V = [5.0, 2.5]
 # decel offset below ~7 km/h (1.7..2.3 m/s). Blend smoothly with speed and commanded braking.
 LOW_SPEED_CREEP_V_BP = [1.7, 2.3]
 LOW_SPEED_CREEP_A_BP = [0.0, 0.25]
+# Measured from Kia Stinger 3.3T autonomous launches: ESC holds standstill brakes until aReq
+# crosses ~+0.36..+0.60 m/s^2 (~1.0 s motionless delay), and light accel (+0.05..+0.30 m/s^2)
+# delivers 19..75% before tracking reaches ~100% by +0.50 m/s^2.
+LAUNCH_ACCEL_V_BP = [0.5, 1.8]
+LAUNCH_ACCEL_A_BP = [0.02, 0.12]
+LOW_ACCEL_DEADBAND_BP = [0.02, 0.12, 0.25, 0.50]
+LOW_ACCEL_DEADBAND_V = [0.0, 1.0, 1.0, 0.0]
 
 
 @dataclass
@@ -146,6 +153,17 @@ class LongitudinalController:
         v_scale = float(np.interp(CS.out.vEgo, LOW_SPEED_CREEP_V_BP, [1.0, 0.0]))
         a_scale = float(np.interp(-accel_cmd, LOW_SPEED_CREEP_A_BP, [0.0, 1.0]))
         accel_cmd -= self.car_config.low_speed_brake_offset * v_scale * a_scale
+      elif accel_cmd > 0.0 and CS is not None:
+        launch_add = 0.0
+        if self.car_config.launch_accel_offset > 0.0:
+          v_scale = float(np.interp(CS.out.vEgo, LAUNCH_ACCEL_V_BP, [1.0, 0.0]))
+          a_scale = float(np.interp(accel_cmd, LAUNCH_ACCEL_A_BP, [0.0, 1.0]))
+          launch_add = self.car_config.launch_accel_offset * v_scale * a_scale
+        deadband_add = 0.0
+        if self.car_config.low_accel_deadband_offset > 0.0:
+          d_scale = float(np.interp(accel_cmd, LOW_ACCEL_DEADBAND_BP, LOW_ACCEL_DEADBAND_V))
+          deadband_add = self.car_config.low_accel_deadband_offset * d_scale
+        accel_cmd += max(launch_add, deadband_add)
       self.desired_accel = float(np.clip(accel_cmd, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
     # radars that send no jerk fields send the request itself
     if self.scc14 not in (SCC14Family.ZEROS, SCC14Family.NONE):
