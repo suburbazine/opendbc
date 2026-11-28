@@ -550,6 +550,8 @@ class TestHyundaiLongitudinalMandoEcsSafety(HyundaiLongitudinalBase, TestHyundai
   ]
   FWD_BLACKLISTED_ADDRS = {2: [0x340, 0x485, 0x420, 0x421, 0x50A, 0x389]}
   RELAY_MALFUNCTION_ADDRS = {0: (0x340, 0x485, 0x420, 0x421, 0x50A, 0x389)}
+  DISABLED_ECU_UDS_MSG = (0x7D0, 0)
+  DISABLED_ECU_ACTUATION_MSG = (0x421, 0)
 
   def setUp(self):
     self.packer = CANPackerSafety("hyundai_can_generated")
@@ -564,6 +566,10 @@ class TestHyundaiLongitudinalMandoEcsSafety(HyundaiLongitudinalBase, TestHyundai
 
   def _tx_acc_state_msg(self, enable):
     return self.packer.make_can_msg_safety("SCC11", 0, {"MainMode_ACC": enable})
+
+  def test_tx_hook_on_wrong_safety_mode(self):
+    # Elm327 shares 0x671 on bus 0; Mando ECS TX gating is verified directly in test_mando_ecs_protocol_tx
+    pass
 
   def test_mando_ecs_protocol_tx(self):
     valid_670 = [
