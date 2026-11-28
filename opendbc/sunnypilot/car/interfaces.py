@@ -22,7 +22,7 @@ from opendbc.car.toyota.values import ToyotaFlags
 from opendbc.car.volkswagen.values import VolkswagenFlags
 from opendbc.car.toyota.values import ToyotaSafetyFlags
 from opendbc.sunnypilot.car.hyundai.enable_radar_tracks import enable_radar_tracks as hyundai_enable_radar_tracks
-from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
 from opendbc.sunnypilot.car.rivian.values import RivianFlagsSP
 from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP, SubaruSafetyFlagsSP
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP, TeslaSafetyFlagsSP
@@ -112,6 +112,7 @@ def setup_interfaces(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
   params_dict = {k: v for param in params_list for k, v in param.items()}
 
   _initialize_custom_longitudinal_tuning(CI, CP, CP_SP, params_dict)
+  _initialize_mando_ecs(CP, CP_SP, params_dict)
   _initialize_coop_steering(CP, CP_SP, params_dict)
   _initialize_tesla_mads_screen_button(CP, CP_SP, params_dict)
   _initialize_radar_tracks(CP, CP_SP, can_recv, can_send)
@@ -126,6 +127,14 @@ def _initialize_custom_longitudinal_tuning(CI, CP: structs.CarParams, CP_SP: str
     CP_SP.flags |= HyundaiFlagsSP.LONG_TUNING.value
 
   _ = CI.get_longitudinal_tuning_sp(CP, CP_SP)
+
+
+def _initialize_mando_ecs(CP: structs.CarParams, CP_SP: structs.CarParamsSP,
+                          params_dict: dict[str, str]) -> None:
+  if CP.brand == 'hyundai' and (CP_SP.flags & HyundaiFlagsSP.MANDO_ECS_AVAILABLE):
+    if int(params_dict.get("MandoEcsEnabled", 0)) == 1:
+      CP_SP.flags |= HyundaiFlagsSP.MANDO_ECS.value
+      CP_SP.safetyParam |= HyundaiSafetyFlagsSP.MANDO_ECS
 
 
 def _initialize_coop_steering(CP: structs.CarParams, CP_SP: structs.CarParamsSP,

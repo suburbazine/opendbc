@@ -38,6 +38,13 @@ const LongitudinalLimits HYUNDAI_LONG_LIMITS = {
   {0x389, 0,       8, .check_relay = true},   /* SCC14 Bus 0       */ \
   {0x4A2, 0,       2, .check_relay = false},  /* FRT_RADAR11 Bus 0 */ \
 
+#define HYUNDAI_MANDO_ECS_TX_MSGS \
+  {0x670, 0,       8, .check_relay = false},  /* Mando ECS RAM cmd Bus 0   */ \
+  {0x671, 0,       8, .check_relay = false},  /* Mando ECS RAM data0 Bus 0 */ \
+  {0x672, 0,       8, .check_relay = false},  /* Mando ECS RAM data1 Bus 0 */ \
+  {0x673, 0,       8, .check_relay = false},  /* Mando ECS RAM data2 Bus 0 */ \
+  {0x674, 0,       8, .check_relay = false},  /* Mando ECS RAM data3 Bus 0 */ \
+
 #define HYUNDAI_COMMON_RX_CHECKS(legacy)                                                                                                                                               \
   {.msg = {{0x260, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true},                                                                                           \
            {0x371, 0, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }}},                                                    \
@@ -283,6 +290,25 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // Mando ECS direct C-CAN RAM read/write protocol (0x670 cmd, 0x671..0x674 payload)
+  if ((msg->addr >= 0x670U) && (msg->addr <= 0x674U)) {
+    if (!hyundai_mando_ecs) {
+      tx = false;
+    } else if (msg->addr == 0x670U) {
+      uint64_t raw = GET_BYTES_64_LE(msg, 0, 8);
+      bool is_ping = (raw == 0x1111111111111111ULL);
+      bool is_unlock = (raw == 0xFFFFFFFFFFFFFFFFULL);
+      bool is_write_en = (raw == 0x2222222222222222ULL);
+      bool is_read = (msg->data[0] == 0x11U) && (msg->data[1] >= 0x10U) && (msg->data[1] <= 0x1FU);
+      bool is_write = (msg->data[0] == 0x11U) && (msg->data[1] >= 0x20U) && (msg->data[1] <= 0x27U);
+      if (!(is_ping || is_unlock || is_write_en || is_read || is_write)) {
+        tx = false;
+      }
+    } else {
+      // 0x671..0x674 carry address/value pairs for the next 0x670 burst
+    }
+  }
+
   // BUTTONS: used for resume spamming and cruise cancellation
   if ((msg->addr == 0x4F1U) && !hyundai_longitudinal) {
     int button = msg->data[0] & 0x7U;
@@ -304,6 +330,19 @@ static safety_config hyundai_init(uint16_t param) {
     {0x38D, 0, 8, .check_relay = false},  // FCA11 Bus 0
     {0x483, 0, 8, .check_relay = false},  // FCA12 Bus 0
     {0x7D0, 0, 8, .check_relay = false},  // radar UDS TX addr Bus 0 (for radar disable)
+  };
+
+  static const CanMsg HYUNDAI_LONG_ECS_TX_MSGS[] = {
+    HYUNDAI_LONG_COMMON_TX_MSGS(0)
+    {0x38D, 0, 8, .check_relay = false},  // FCA11 Bus 0
+    {0x483, 0, 8, .check_relay = false},  // FCA12 Bus 0
+    {0x7D0, 0, 8, .check_relay = false},  // radar UDS TX addr Bus 0 (for radar disable)
+    HYUNDAI_MANDO_ECS_TX_MSGS
+  };
+
+  static const CanMsg HYUNDAI_ECS_TX_MSGS[] = {
+    HYUNDAI_COMMON_TX_MSGS(0)
+    HYUNDAI_MANDO_ECS_TX_MSGS
   };
 
   static const CanMsg HYUNDAI_CAMERA_SCC_TX_MSGS[] = {
@@ -361,6 +400,8 @@ static safety_config hyundai_init(uint16_t param) {
       SET_TX_MSGS(HYUNDAI_LONG_ESCC_TX_MSGS, ret);
     } else if (hyundai_camera_scc) {
       SET_TX_MSGS(HYUNDAI_CAMERA_SCC_LONG_TX_MSGS, ret);
+    } else if (hyundai_mando_ecs) {
+      SET_TX_MSGS(HYUNDAI_LONG_ECS_TX_MSGS, ret);
     } else {
       SET_TX_MSGS(HYUNDAI_LONG_TX_MSGS, ret);
     }
@@ -433,7 +474,11 @@ static safety_config hyundai_init(uint16_t param) {
       HYUNDAI_LDA_BUTTON_ADDR_CHECK
     };
 
-    SET_TX_MSGS(HYUNDAI_TX_MSGS, ret);
+    if (hyundai_mando_ecs) {
+      SET_TX_MSGS(HYUNDAI_ECS_TX_MSGS, ret);
+    } else {
+      SET_TX_MSGS(HYUNDAI_TX_MSGS, ret);
+    }
     if (hyundai_fcev_gas_signal) {
       if (hyundai_has_lda_button) {
         SET_RX_CHECKS(hyundai_fcev_lda_button_rx_checks, ret);

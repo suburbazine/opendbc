@@ -539,5 +539,57 @@ class TestHyundaiNonSCCSafety_HEV_EV(TestHyundaiSafety):
   def _user_gas_msg(self, gas):
     values = {self.GAS_MSG[1]: gas}
     return self.packer.make_can_msg_safety(self.GAS_MSG[0], 0, values, fix_checksum=checksum)
+
+
+class TestHyundaiLongitudinalMandoEcsSafety(HyundaiLongitudinalBase, TestHyundaiSafety):
+  TX_MSGS = [
+    [0x340, 0], [0x4F1, 0], [0x485, 0],
+    [0x420, 0], [0x421, 0], [0x50A, 0], [0x389, 0], [0x4A2, 0],
+    [0x38D, 0], [0x483, 0], [0x7D0, 0],
+    [0x670, 0], [0x671, 0], [0x672, 0], [0x673, 0], [0x674, 0],
+  ]
+  FWD_BLACKLISTED_ADDRS = {2: [0x340, 0x485, 0x420, 0x421, 0x50A, 0x389]}
+  RELAY_MALFUNCTION_ADDRS = {0: (0x340, 0x485, 0x420, 0x421, 0x50A, 0x389)}
+
+  def setUp(self):
+    self.packer = CANPackerSafety("hyundai_can_generated")
+    self.safety = libsafety_py.libsafety
+    self.safety.set_current_safety_param_sp(HyundaiSafetyFlagsSP.MANDO_ECS)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG)
+    self.safety.init_tests()
+
+  def _accel_msg(self, accel, aeb_req=False, aeb_decel=0):
+    values = {"aReqRaw": accel, "aReqValue": accel}
+    return self.packer.make_can_msg_safety("SCC12", self.SCC_BUS, values)
+
+  def _tx_acc_state_msg(self, enable):
+    return self.packer.make_can_msg_safety("SCC11", 0, {"MainMode_ACC": enable})
+
+  def test_mando_ecs_protocol_tx(self):
+    valid_670 = [
+      b"\x11" * 8,
+      b"\xFF" * 8,
+      b"\x22" * 8,
+      b"\x11\x10" + b"\x55" * 6,
+      b"\x11\x1F" + b"\x55" * 6,
+      b"\x11\x20" + b"\x55" * 6,
+      b"\x11\x27" + b"\x55" * 6,
+    ]
+    for payload in valid_670:
+      self.assertTrue(self._tx(common.make_msg(0, 0x670, dat=payload)), f"Expected 0x670 {payload.hex()} allowed")
+    for bad in (b"\x00" * 8, b"\x11\x0F" + b"\x55" * 6, b"\x11\x28" + b"\x55" * 6, b"\xAA" * 8):
+      self.assertFalse(self._tx(common.make_msg(0, 0x670, dat=bad)), f"Expected bad 0x670 {bad.hex()} blocked")
+    for addr in (0x671, 0x672, 0x673, 0x674):
+      self.assertTrue(self._tx(common.make_msg(0, addr, dat=b"\x55" * 8)))
+      self.assertFalse(self._tx(common.make_msg(2, addr, dat=b"\x55" * 8)))
+
+    # Without MANDO_ECS flag, all 0x670..0x674 must be blocked
+    self.safety.set_current_safety_param_sp(0)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG)
+    self.safety.init_tests()
+    for addr in (0x670, 0x671, 0x672, 0x673, 0x674):
+      self.assertFalse(self._tx(common.make_msg(0, addr, dat=b"\x11" * 8)))
+
+
 if __name__ == "__main__":
   unittest.main()

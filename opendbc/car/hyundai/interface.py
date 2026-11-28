@@ -174,6 +174,9 @@ class CarInterface(CarInterfaceBase):
       # TODO-SP: add route with ESCC message for process replay
       if ESCC_MSG in fingerprint[0]:
         ret.flags |= HyundaiFlagsSP.ENHANCED_SCC.value
+      # Factory Mando ECS damper feedback message on C-CAN bus 0
+      if 0x167 in fingerprint[0]:
+        ret.flags |= HyundaiFlagsSP.MANDO_ECS_AVAILABLE.value
 
     if ret.flags & HyundaiFlagsSP.ENHANCED_SCC:
       ret.safetyParam |= HyundaiSafetyFlagsSP.ESCC
