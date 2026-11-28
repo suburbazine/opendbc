@@ -219,6 +219,43 @@ class TestSCC14Families(ControllerTest):
       self.assertFalse(t.send_scc14)
       self.assertEqual((t.desired_accel, t.actual_accel), (-2.0, -2.0))
 
+  def test_low_speed_brake_offset_stinger(self):
+    self.drive("KIA_STINGER")
+    # Above 2.3 m/s (~8.3 km/h): no offset
+    self.CS.out.vEgo = 2.5
+    t = self.step(-1.5)
+    self.assertAlmostEqual(t.actual_accel, -1.5)
+    self.assertFalse(t.send_scc14)
+
+    # Mid-transition at 2.0 m/s (~7.2 km/h): half of 0.60 = 0.30 m/s^2 offset
+    self.CS.out.vEgo = 2.0
+    t = self.step(-1.5)
+    self.assertAlmostEqual(t.actual_accel, -1.8)
+
+    # Below 1.7 m/s (~6.1 km/h) with >= 0.25 decel cmd: full 0.60 m/s^2 offset
+    self.CS.out.vEgo = 1.0
+    t = self.step(-0.50)
+    self.assertAlmostEqual(t.actual_accel, -1.10)
+    self.assertAlmostEqual(t.desired_accel, -1.10)
+
+    # Light feathering (-0.10 cmd): proportional blend (0.10 / 0.25 * 0.60 = 0.24)
+    t = self.step(-0.10)
+    self.assertAlmostEqual(t.actual_accel, -0.34)
+
+    # Launch / positive accel: zero brake offset
+    t = self.step(0.50)
+    self.assertAlmostEqual(t.actual_accel, 0.50)
+
+    # Standstill handoff (StopReq=1): zeroes accel cleanly like stock Stinger SCC
+    self.CS.out.vEgo = 0.25
+    t = self.step(-0.90, LongCtrlState.stopping)
+    self.assertEqual((t.stopping, t.desired_accel, t.actual_accel), (True, 0.0, 0.0))
+
+    # Other SCC14Family.NONE cars remain unaffected
+    self.drive("GENESIS_G70")
+    self.CS.out.vEgo = 1.0
+    self.assertAlmostEqual(self.step(-0.50).actual_accel, -0.50)
+
   def test_stepped(self):
     self.drive("HYUNDAI_TUCSON_4TH_GEN", cp_flags=HyundaiFlags.CANFD)
     self.controller.accel_last = self.controller.actual_accel = 0.5

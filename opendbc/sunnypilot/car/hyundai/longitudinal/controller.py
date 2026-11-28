@@ -37,6 +37,10 @@ ESC_BAND_UPPER_V = [0.0, 0.024, 0.063, 0.085]
 ESC_CANFD_BAND_PULL_AWAY = 1.0
 ISO_JERK_LOWER_BP = [5.0, 20.0]
 ISO_JERK_LOWER_V = [5.0, 2.5]
+# Measured from stock Kia Stinger 3.3T SCC stop: 8AT idle creep creates a flat ~+0.65 m/s^2
+# decel offset below ~7 km/h (1.7..2.3 m/s). Blend smoothly with speed and commanded braking.
+LOW_SPEED_CREEP_V_BP = [1.7, 2.3]
+LOW_SPEED_CREEP_A_BP = [0.0, 0.25]
 
 
 @dataclass
@@ -125,7 +129,7 @@ class LongitudinalController:
       else:
         self.jerk_upper, self.jerk_lower = self.car_config.scc14_jerk
 
-  def calculate_accel(self, CC: structs.CarControl) -> None:
+  def calculate_accel(self, CC: structs.CarControl, CS: CarStateBase | None = None) -> None:
     if not self.enabled:
       self.desired_accel = self.actual_accel = self.accel_cmd
       return
@@ -134,7 +138,15 @@ class LongitudinalController:
       self.desired_accel = self.actual_accel = self.accel_last = 0.0
       return
 
-    self.desired_accel = 0.0 if self.stopping else float(np.clip(self.accel_cmd, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+    if self.stopping:
+      self.desired_accel = 0.0
+    else:
+      accel_cmd = self.accel_cmd
+      if self.car_config.low_speed_brake_offset > 0.0 and accel_cmd < 0.0 and CS is not None:
+        v_scale = float(np.interp(CS.out.vEgo, LOW_SPEED_CREEP_V_BP, [1.0, 0.0]))
+        a_scale = float(np.interp(-accel_cmd, LOW_SPEED_CREEP_A_BP, [0.0, 1.0]))
+        accel_cmd -= self.car_config.low_speed_brake_offset * v_scale * a_scale
+      self.desired_accel = float(np.clip(accel_cmd, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
     # radars that send no jerk fields send the request itself
     if self.scc14 not in (SCC14Family.ZEROS, SCC14Family.NONE):
       self.actual_accel = jerk_limited_integrator(self.desired_accel, self.accel_last, self.jerk_upper, self.jerk_lower, DT)
@@ -173,7 +185,7 @@ class LongitudinalController:
     self.stopping = long_control_state == LongCtrlState.stopping
 
     self.calculate_jerk(CC, CS, long_control_state)
-    self.calculate_accel(CC)
+    self.calculate_accel(CC, CS)
     self.calculate_comfort_band(CC, CS)
     self.get_tuning_state()
 
