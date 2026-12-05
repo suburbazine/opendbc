@@ -5,7 +5,6 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
-import numpy as np
 from collections import deque
 from dataclasses import dataclass
 
@@ -17,6 +16,38 @@ from opendbc.sunnypilot.car.hyundai.longitudinal.helpers import get_car_config, 
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
+
+_LONG_TUNING_FLAG = HyundaiFlagsSP.LONG_TUNING.value
+_CANFD_FLAG = HyundaiFlags.CANFD.value
+_ACCEL_MIN = CarControllerParams.ACCEL_MIN
+_ACCEL_MAX = CarControllerParams.ACCEL_MAX
+_JERK_UPPER_BP = (0.0, 5.0, 20.0)
+_JERK_UPPER_V = (2.0, 3.0, 2.0)
+
+
+def _interp2(x: float, xp: list[float], y0: float, y1: float) -> float:
+  x1 = xp[1]
+  if x >= x1:
+    return y1
+  x0 = xp[0]
+  if x <= x0:
+    return y0
+  return y0 + (x - x0) * (y1 - y0) / (x1 - x0)
+
+
+def _interp(x: float, xp: list[float] | tuple[float, ...], fp: list[float] | tuple[float, ...]) -> float:
+  n = len(xp)
+  if n == 1:
+    return float(fp[0])
+  if x >= xp[n - 1]:
+    return float(fp[n - 1])
+  if x <= xp[0]:
+    return float(fp[0])
+  for i in range(1, n):
+    if x < xp[i]:
+      x0 = xp[i - 1]
+      return fp[i - 1] + (x - x0) * (fp[i] - fp[i - 1]) / (xp[i] - x0)
+  return float(x)
 
 DT = DT_CTRL * 2  # every SCC12 frame
 
@@ -50,7 +81,7 @@ LOW_ACCEL_DEADBAND_BP = [0.02, 0.12, 0.25, 0.50]
 LOW_ACCEL_DEADBAND_V = [0.0, 1.0, 1.0, 0.0]
 
 
-@dataclass
+@dataclass(slots=True)
 class LongitudinalState:
   desired_accel: float = 0.0
   actual_accel: float = 0.0
@@ -85,15 +116,15 @@ class LongitudinalController:
 
   @property
   def enabled(self) -> bool:
-    return bool(self.CP_SP.flags & HyundaiFlagsSP.LONG_TUNING)
+    return bool(self.CP_SP.flags & _LONG_TUNING_FLAG)
 
   @property
   def scc14(self) -> SCC14Family:
-    return self.car_config.scc14 if self.enabled else SCC14Family.RATE
+    return self.car_config.scc14 if (self.CP_SP.flags & _LONG_TUNING_FLAG) else SCC14Family.RATE
 
   def _jerk_caps(self, velocity: float, long_control_state: LongCtrlState) -> tuple[float, float]:
-    upper = float(np.interp(velocity, [0.0, 5.0, 20.0], [2.0, 3.0, 2.0])) if long_control_state == LongCtrlState.pid else 0.5
-    return upper, float(np.interp(velocity, ISO_JERK_LOWER_BP, ISO_JERK_LOWER_V))
+    upper = _interp(velocity, _JERK_UPPER_BP, _JERK_UPPER_V) if long_control_state == LongCtrlState.pid else 0.5
+    return upper, _interp2(velocity, ISO_JERK_LOWER_BP, ISO_JERK_LOWER_V[0], ISO_JERK_LOWER_V[1])
 
   def _lead_within(self, distance: float = float('inf')) -> bool:
     lead = getattr(self, 'lead_one', None)
@@ -145,28 +176,34 @@ class LongitudinalController:
       self.desired_accel = self.actual_accel = self.accel_last = 0.0
       return
 
+    cfg = self.car_config
     if self.stopping:
       self.desired_accel = 0.0
     else:
       accel_cmd = self.accel_cmd
-      if self.car_config.low_speed_brake_offset > 0.0 and accel_cmd < 0.0 and CS is not None:
-        v_scale = float(np.interp(CS.out.vEgo, LOW_SPEED_CREEP_V_BP, [1.0, 0.0]))
-        a_scale = float(np.interp(-accel_cmd, LOW_SPEED_CREEP_A_BP, [0.0, 1.0]))
-        accel_cmd -= self.car_config.low_speed_brake_offset * v_scale * a_scale
+      if cfg.low_speed_brake_offset > 0.0 and accel_cmd < 0.0 and CS is not None:
+        v_scale = _interp2(CS.out.vEgo, LOW_SPEED_CREEP_V_BP, 1.0, 0.0)
+        a_scale = _interp2(-accel_cmd, LOW_SPEED_CREEP_A_BP, 0.0, 1.0)
+        accel_cmd -= cfg.low_speed_brake_offset * v_scale * a_scale
       elif accel_cmd > 0.0 and CS is not None:
         launch_add = 0.0
-        if self.car_config.launch_accel_offset > 0.0:
-          v_scale = float(np.interp(CS.out.vEgo, LAUNCH_ACCEL_V_BP, [1.0, 0.0]))
-          a_scale = float(np.interp(accel_cmd, LAUNCH_ACCEL_A_BP, [0.0, 1.0]))
-          launch_add = self.car_config.launch_accel_offset * v_scale * a_scale
+        if cfg.launch_accel_offset > 0.0:
+          v_scale = _interp2(CS.out.vEgo, LAUNCH_ACCEL_V_BP, 1.0, 0.0)
+          a_scale = _interp2(accel_cmd, LAUNCH_ACCEL_A_BP, 0.0, 1.0)
+          launch_add = cfg.launch_accel_offset * v_scale * a_scale
         deadband_add = 0.0
-        if self.car_config.low_accel_deadband_offset > 0.0:
-          d_scale = float(np.interp(accel_cmd, LOW_ACCEL_DEADBAND_BP, LOW_ACCEL_DEADBAND_V))
-          deadband_add = self.car_config.low_accel_deadband_offset * d_scale
-        accel_cmd += max(launch_add, deadband_add)
-      self.desired_accel = float(np.clip(accel_cmd, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+        if cfg.low_accel_deadband_offset > 0.0:
+          d_scale = _interp(accel_cmd, LOW_ACCEL_DEADBAND_BP, LOW_ACCEL_DEADBAND_V)
+          deadband_add = cfg.low_accel_deadband_offset * d_scale
+        accel_cmd += launch_add if launch_add >= deadband_add else deadband_add
+      if accel_cmd < _ACCEL_MIN:
+        accel_cmd = _ACCEL_MIN
+      if accel_cmd > _ACCEL_MAX:
+        accel_cmd = _ACCEL_MAX
+      self.desired_accel = float(accel_cmd)
     # radars that send no jerk fields send the request itself
-    if self.scc14 not in (SCC14Family.ZEROS, SCC14Family.NONE):
+    scc14 = cfg.scc14
+    if scc14 != SCC14Family.ZEROS and scc14 != SCC14Family.NONE:
       self.actual_accel = jerk_limited_integrator(self.desired_accel, self.accel_last, self.jerk_upper, self.jerk_lower, DT)
     else:
       self.actual_accel = self.desired_accel
@@ -176,12 +213,12 @@ class LongitudinalController:
     self.comfort_band_upper = self.comfort_band_lower = 0.0
     if not self.enabled or not CC.longActive:
       return
-    if self.CP.flags & HyundaiFlags.CANFD:
+    if self.CP.flags & _CANFD_FLAG:
       if self._lead_within() and self.lead_one.vRel < ESC_CANFD_BAND_PULL_AWAY:
         self.comfort_band_upper, self.comfort_band_lower = self.car_config.canfd_band
-    elif self.scc14 == SCC14Family.RATE and self._lead_within() and not self.stopping:
-      self.comfort_band_upper = float(np.interp(self.actual_accel, ESC_BAND_UPPER_BP, ESC_BAND_UPPER_V))
-      self.comfort_band_lower = float(np.interp(self.actual_accel, ESC_BAND_LOWER_BP, ESC_BAND_LOWER_V))
+    elif self.car_config.scc14 == SCC14Family.RATE and self._lead_within() and not self.stopping:
+      self.comfort_band_upper = _interp(self.actual_accel, ESC_BAND_UPPER_BP, ESC_BAND_UPPER_V)
+      self.comfort_band_lower = _interp(self.actual_accel, ESC_BAND_LOWER_BP, ESC_BAND_LOWER_V)
 
   def get_tuning_state(self) -> None:
     self.tuning = LongitudinalState(

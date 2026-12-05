@@ -5,6 +5,10 @@ from opendbc.car.hyundai.values import DBC, HyundaiFlags
 
 from opendbc.sunnypilot.car.hyundai.escc import EsccRadarInterfaceBase
 
+_FLAG_CAMERA_SCC = HyundaiFlags.CAMERA_SCC.value
+_FLAG_CANFD_CAMERA_SCC = HyundaiFlags.CANFD_CAMERA_SCC.value
+_FLAG_ANY_CAMERA_SCC = _FLAG_CAMERA_SCC | _FLAG_CANFD_CAMERA_SCC
+
 
 class RadarInterfaceExt(EsccRadarInterfaceBase):
   msg_src: str
@@ -21,13 +25,14 @@ class RadarInterfaceExt(EsccRadarInterfaceBase):
 
   @property
   def use_radar_interface_ext(self) -> bool:
-    return self.use_escc or self.CP.flags & (HyundaiFlags.CAMERA_SCC | HyundaiFlags.CANFD_CAMERA_SCC)
+    return self.use_escc or bool(self.CP.flags & _FLAG_ANY_CAMERA_SCC)
 
   def get_msg_src(self) -> str | None:
     if self.use_escc:
       return "ESCC"
-    if self.CP.flags & (HyundaiFlags.CAMERA_SCC | HyundaiFlags.CANFD_CAMERA_SCC):
-      return "SCC_CONTROL" if self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC else "SCC11"
+    cp_flags = self.CP.flags
+    if cp_flags & _FLAG_ANY_CAMERA_SCC:
+      return "SCC_CONTROL" if cp_flags & _FLAG_CANFD_CAMERA_SCC else "SCC11"
 
   def get_radar_ext_can_parser(self) -> CANParser:
     if self.ESCC.enabled:
@@ -69,7 +74,7 @@ class RadarInterfaceExt(EsccRadarInterfaceBase):
         self.pts[ii].trackId = self.track_id
         self.track_id += 1
 
-      valid = msg['ACC_ObjDist'] < 204.6 if self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC else msg['ACC_ObjStatus']
+      valid = msg['ACC_ObjDist'] < 204.6 if (self.CP.flags & _FLAG_CANFD_CAMERA_SCC) else msg['ACC_ObjStatus']
       if valid:
         self.pts[ii].dRel = msg['ACC_ObjDist']
         self.pts[ii].yRel = float('nan')  # FIXME-SP: Only some cars have lateral position from SCC

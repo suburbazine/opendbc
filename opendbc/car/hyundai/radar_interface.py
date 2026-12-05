@@ -9,6 +9,7 @@ from opendbc.sunnypilot.car.hyundai.radar_interface_ext import RadarInterfaceExt
 
 RADAR_START_ADDR = 0x500
 RADAR_MSG_COUNT = 32
+_RADAR_TRACK_ADDRS = tuple((addr, f"RADAR_TRACK_{addr:x}") for addr in range(RADAR_START_ADDR, RADAR_START_ADDR + RADAR_MSG_COUNT))
 
 # POC for parsing corner radars: https://github.com/commaai/openpilot/pull/24221/
 
@@ -60,23 +61,31 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
     if self.use_radar_interface_ext:
       return self.update_ext(ret)
 
-    for addr in range(RADAR_START_ADDR, RADAR_START_ADDR + RADAR_MSG_COUNT):
-      msg = self.rcp.vl[f"RADAR_TRACK_{addr:x}"]
+    rcp_vl = self.rcp.vl
+    pts = self.pts
+    radians = math.radians
+    cos = math.cos
+    sin = math.sin
+    for addr, track_name in _RADAR_TRACK_ADDRS:
+      msg = rcp_vl[track_name]
 
-      if addr not in self.pts:
-        self.pts[addr] = structs.RadarData.RadarPoint()
-        self.pts[addr].trackId = self.track_id
+      if addr not in pts:
+        pt = structs.RadarData.RadarPoint()
+        pt.trackId = self.track_id
+        pts[addr] = pt
         self.track_id += 1
 
-      valid = msg['STATE'] in (3, 4)
-      if valid:
-        azimuth = math.radians(msg['AZIMUTH'])
-        self.pts[addr].dRel = math.cos(azimuth) * msg['LONG_DIST']
-        self.pts[addr].yRel = 0.5 * -math.sin(azimuth) * msg['LONG_DIST']
-        self.pts[addr].vRel = msg['REL_SPEED']
+      state = msg['STATE']
+      if state == 3 or state == 4:
+        azimuth = radians(msg['AZIMUTH'])
+        long_dist = msg['LONG_DIST']
+        pt = pts[addr]
+        pt.dRel = cos(azimuth) * long_dist
+        pt.yRel = 0.5 * -sin(azimuth) * long_dist
+        pt.vRel = msg['REL_SPEED']
 
       else:
-        del self.pts[addr]
+        del pts[addr]
 
-    ret.points = list(self.pts.values())
+    ret.points = list(pts.values())
     return ret

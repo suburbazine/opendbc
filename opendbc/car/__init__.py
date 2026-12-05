@@ -1,5 +1,4 @@
 # functions common among cars
-import numpy as np
 from dataclasses import dataclass, field
 from enum import ReprEnum, StrEnum, EnumType, auto, IntFlag
 from dataclasses import replace
@@ -25,11 +24,10 @@ def apply_hysteresis(val: float, val_steady: float, hyst_gap: float) -> float:
 
 def create_button_events(cur_btn: int, prev_btn: int, buttons_dict: dict[int, structs.CarState.ButtonEvent.Type],
                          unpressed_btn: int = 0) -> list[structs.CarState.ButtonEvent]:
-  events: list[structs.CarState.ButtonEvent] = []
-
   if cur_btn == prev_btn:
-    return events
+    return []
 
+  events: list[structs.CarState.ButtonEvent] = []
   # Add events for button presses, multiple when a button switches without going to unpressed
   for pressed, btn in ((False, prev_btn), (True, cur_btn)):
     if btn != unpressed_btn:
@@ -90,7 +88,13 @@ class Bus(StrEnum):
 
 
 def rate_limit(new_value, last_value, dw_step, up_step):
-  return float(np.clip(new_value, last_value + dw_step, last_value + up_step))
+  lo = last_value + dw_step
+  hi = last_value + up_step
+  if new_value < lo:
+    new_value = lo
+  if new_value > hi:
+    new_value = hi
+  return float(new_value)
 
 
 def make_tester_present_msg(addr, bus, subaddr=None, suppress_response=False):

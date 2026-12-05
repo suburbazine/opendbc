@@ -3,6 +3,7 @@ from opendbc.car import structs
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 ESCC_MSG = 0x2AB
+_ENHANCED_SCC_FLAG = HyundaiFlagsSP.ENHANCED_SCC.value
 
 
 class EnhancedSmartCruiseControl:
@@ -12,7 +13,7 @@ class EnhancedSmartCruiseControl:
 
   @property
   def enabled(self):
-    return self.CP_SP.flags & HyundaiFlagsSP.ENHANCED_SCC
+    return bool(self.CP_SP.flags & _ENHANCED_SCC_FLAG)
 
   @property
   def trigger_msg(self):

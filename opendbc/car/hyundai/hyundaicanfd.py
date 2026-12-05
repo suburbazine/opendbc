@@ -1,4 +1,3 @@
-import numpy as np
 from opendbc.car import CanBusBase
 from opendbc.car.crc import CRC16_XMODEM
 from opendbc.car.hyundai.values import HyundaiFlags
@@ -127,14 +126,6 @@ def create_lfahda_cluster(packer, CAN, enabled, lfa_icon):
 
 def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control,
                        lead_data: CanFdLeadData, main_cruise_enabled, tuning):
-  jerk = 5
-  jn = jerk / 50
-  if not enabled or gas_override:
-    a_val, a_raw = 0, 0
-  else:
-    a_raw = accel  # noqa: F841
-    a_val = np.clip(accel, accel_last - jn, accel_last + jn)  # noqa: F841
-
   values = {
     "ACCMode": 0 if not enabled else (2 if gas_override else 1),
     "MainMode_ACC": 1 if main_cruise_enabled else 0,

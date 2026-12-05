@@ -18,6 +18,10 @@ from opendbc.can.parser import CANParser
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
+_OPT_G4_CARS = frozenset((CAR.KIA_OPTIMA_G4, CAR.KIA_OPTIMA_G4_FL, CAR.HYUNDAI_KONA_NON_SCC))
+_FLAG_CANFD_CAMERA_SCC = HyundaiFlags.CANFD_CAMERA_SCC.value
+_SP_FLAG_MAIN_CRUISE_TOGGLE = HyundaiFlagsSP.LONGITUDINAL_MAIN_CRUISE_TOGGLEABLE.value
+
 MadsDataSP = namedtuple("MadsDataSP",
                         ["enable_mads", "lat_active", "disengaging", "paused"])
 
@@ -35,9 +39,11 @@ class MadsCarController:
 
   # display LFA "white_wheel" and LKAS "White car + lanes" when not CC.latActive
   def mads_status_update(self, CC: structs.CarControl, CC_SP: structs.CarControlSP, frame: int) -> MadsDataSP:
-    enable_mads = CC_SP.mads.available
+    mads_sp = CC_SP.mads
+    enable_mads = mads_sp.available
+    lat_active = CC.latActive
 
-    if CC.latActive:
+    if lat_active:
       self.lat_disengage_init = False
     elif self.prev_lat_active:
       self.lat_disengage_init = True
@@ -45,28 +51,30 @@ class MadsCarController:
     if not self.lat_disengage_init:
       self.lat_disengage_blink = frame
 
-    paused = CC_SP.mads.enabled and not CC.latActive
+    paused = mads_sp.enabled and not lat_active
     disengaging = (frame - self.lat_disengage_blink) * DT_CTRL < 1.0 if self.lat_disengage_init else False
 
-    self.prev_lat_active = CC.latActive
+    self.prev_lat_active = lat_active
 
-    return MadsDataSP(enable_mads, CC.latActive, disengaging, paused)
+    return MadsDataSP(enable_mads, lat_active, disengaging, paused)
 
   def create_lkas_icon(self, CP: structs.CarParams, enabled: bool) -> int:
-    if self.mads.enable_mads:
-      lkas_icon = 2 if self.mads.lat_active else 3 if self.mads.disengaging else 1
+    mads = self.mads
+    if mads.enable_mads:
+      lkas_icon = 2 if mads.lat_active else 3 if mads.disengaging else 1
     else:
       lkas_icon = 2 if enabled else 1
 
     # Override common signals for KIA_OPTIMA_G4 and KIA_OPTIMA_G4_FL
-    if CP.carFingerprint in (CAR.KIA_OPTIMA_G4, CAR.KIA_OPTIMA_G4_FL, CAR.HYUNDAI_KONA_NON_SCC):
-      lkas_icon = 3 if (self.mads.lat_active if self.mads.enable_mads else enabled) else 1
+    if CP.carFingerprint in _OPT_G4_CARS:
+      lkas_icon = 3 if (mads.lat_active if mads.enable_mads else enabled) else 1
 
     return lkas_icon
 
   def create_lfa_icon(self, enabled: bool) -> int:
-    if self.mads.enable_mads:
-      lfa_icon = 2 if self.mads.lat_active else 3 if self.mads.disengaging else 1 if self.mads.paused else 0
+    mads = self.mads
+    if mads.enable_mads:
+      lfa_icon = 2 if mads.lat_active else 3 if mads.disengaging else 1 if mads.paused else 0
     else:
       lfa_icon = 2 if enabled else 0
 
@@ -74,8 +82,9 @@ class MadsCarController:
 
   def update(self, CP: structs.CarParams, CC: structs.CarControl, CC_SP: structs.CarControlSP, frame: int) -> None:
     self.mads = self.mads_status_update(CC, CC_SP, frame)
-    self.lkas_icon = self.create_lkas_icon(CP, CC.enabled)
-    self.lfa_icon = self.create_lfa_icon(CC.enabled)
+    enabled = CC.enabled
+    self.lkas_icon = self.create_lkas_icon(CP, enabled)
+    self.lfa_icon = self.create_lfa_icon(enabled)
 
 
 class MadsCarState(MadsCarStateBase):
@@ -88,9 +97,13 @@ class MadsCarState(MadsCarStateBase):
     pass
 
   def get_main_cruise(self, ret: structs.CarState) -> bool:
-    if self.CP_SP.flags & HyundaiFlagsSP.LONGITUDINAL_MAIN_CRUISE_TOGGLEABLE:
-      if any(be.type == ButtonType.mainCruise and be.pressed for be in ret.buttonEvents):
-        self.main_cruise_enabled = not self.main_cruise_enabled
+    if self.CP_SP.flags & _SP_FLAG_MAIN_CRUISE_TOGGLE:
+      btn_events = ret.buttonEvents
+      if btn_events:
+        for be in btn_events:
+          if be.type == ButtonType.mainCruise and be.pressed:
+            self.main_cruise_enabled = not self.main_cruise_enabled
+            break
     else:
       self.main_cruise_enabled = True
 
@@ -104,5 +117,5 @@ class MadsCarState(MadsCarStateBase):
     cp_cam = can_parsers[Bus.cam]
 
     if not self.CP.openpilotLongitudinalControl:
-      cp_cruise_info = cp_cam if self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC else cp
+      cp_cruise_info = cp_cam if self.CP.flags & _FLAG_CANFD_CAMERA_SCC else cp
       ret.cruiseState.available = cp_cruise_info.vl["SCC_CONTROL"]["MainMode_ACC"] == 1

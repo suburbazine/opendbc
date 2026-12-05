@@ -1,5 +1,6 @@
 from dataclasses import dataclass as _dataclass, field, is_dataclass
 from enum import Enum, StrEnum as _StrEnum, auto
+from inspect import get_annotations
 from typing import dataclass_transform, get_origin
 
 import os
@@ -28,23 +29,28 @@ def auto_field():
   return AUTO_OBJ
 
 
+_IMMUTABLE_AUTO_TYPES = (int, float, str, bytes, tuple, bool)
+
+
 @dataclass_transform()
 def auto_dataclass(cls=None, /, **kwargs):
-  cls_annotations = cls.__dict__.get('__annotations__', {})
+  cls_annotations = get_annotations(cls)
   for name, typ in cls_annotations.items():
     current_value = getattr(cls, name)
     if current_value is AUTO_OBJ:
       origin_typ = get_origin(typ) or typ
       if isinstance(origin_typ, str):
         raise TypeError(f"Forward references are not supported for auto_field: '{origin_typ}'. Use a default_factory with lambda instead.")
-      elif origin_typ in (int, float, str, bytes, list, tuple, bool) or is_dataclass(origin_typ):
+      elif origin_typ in _IMMUTABLE_AUTO_TYPES:
+        setattr(cls, name, field(default=origin_typ()))
+      elif origin_typ is list or is_dataclass(origin_typ):
         setattr(cls, name, field(default_factory=origin_typ))
       elif issubclass(origin_typ, Enum):  # first enum is the default
         setattr(cls, name, field(default=next(iter(origin_typ))))
       else:
         raise TypeError(f"Unsupported type for auto_field: {origin_typ}")
 
-  # TODO: use slots, this prevents accidentally setting attributes that don't exist
+  kwargs.setdefault('slots', True)
   return _dataclass(cls, **kwargs)
 
 
@@ -57,34 +63,27 @@ class StrEnum(_StrEnum):
 
 @auto_dataclass
 class CarParamsSP:
+  @auto_dataclass
+  class NeuralNetworkLateralControl:
+    @auto_dataclass
+    class Model:
+      path: str = auto_field()
+      name: str = auto_field()
+
+    model: 'CarParamsSP.NeuralNetworkLateralControl.Model' = field(default_factory=Model)
+    fuzzyFingerprint: bool = auto_field()
+
   flags: int = auto_field()        # flags for car specific quirks
   safetyParam: int = auto_field()  # flags for custom safety flags
   pcmCruiseSpeed: bool = auto_field()
   intelligentCruiseButtonManagementAvailable: bool = auto_field()
   enableGasInterceptor: bool = auto_field()
 
-  neuralNetworkLateralControl: 'CarParamsSP.NeuralNetworkLateralControl' = field(default_factory=lambda: CarParamsSP.NeuralNetworkLateralControl())
-
-  @auto_dataclass
-  class NeuralNetworkLateralControl:
-    model: 'CarParamsSP.NeuralNetworkLateralControl.Model' = field(default_factory=lambda: CarParamsSP.NeuralNetworkLateralControl.Model())
-    fuzzyFingerprint: bool = auto_field()
-
-    @auto_dataclass
-    class Model:
-      path: str = auto_field()
-      name: str = auto_field()
+  neuralNetworkLateralControl: 'CarParamsSP.NeuralNetworkLateralControl' = field(default_factory=NeuralNetworkLateralControl)
 
 
 @auto_dataclass
 class ModularAssistiveDrivingSystem:
-  state: 'ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState' = field(
-    default_factory=lambda: ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState.disabled
-  )
-  enabled: bool = auto_field()
-  active: bool = auto_field()
-  available: bool = auto_field()
-
   class ModularAssistiveDrivingSystemState(StrEnum):
     disabled = auto()
     paused = auto()
@@ -92,17 +91,14 @@ class ModularAssistiveDrivingSystem:
     softDisabling = auto()
     overriding = auto()
 
+  state: 'ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState' = ModularAssistiveDrivingSystemState.disabled
+  enabled: bool = auto_field()
+  active: bool = auto_field()
+  available: bool = auto_field()
+
 
 @auto_dataclass
 class IntelligentCruiseButtonManagement:
-  state: 'IntelligentCruiseButtonManagement.IntelligentCruiseButtonManagementState' = field(
-    default_factory=lambda: IntelligentCruiseButtonManagement.IntelligentCruiseButtonManagementState.inactive
-  )
-  sendButton: 'IntelligentCruiseButtonManagement.SendButtonState' = field(
-    default_factory=lambda: IntelligentCruiseButtonManagement.SendButtonState.none
-  )
-  vTarget: float = auto_field()
-
   class IntelligentCruiseButtonManagementState(StrEnum):
     inactive = auto()
     preActive = auto()
@@ -114,6 +110,10 @@ class IntelligentCruiseButtonManagement:
     none = auto()
     increase = auto()
     decrease = auto()
+
+  state: 'IntelligentCruiseButtonManagement.IntelligentCruiseButtonManagementState' = IntelligentCruiseButtonManagementState.inactive
+  sendButton: 'IntelligentCruiseButtonManagement.SendButtonState' = SendButtonState.none
+  vTarget: float = auto_field()
 
 
 @auto_dataclass
@@ -139,20 +139,6 @@ class LeadData:
 
 @auto_dataclass
 class CarControlSP:
-  mads: 'ModularAssistiveDrivingSystem' = field(default_factory=lambda: ModularAssistiveDrivingSystem())
-  params: list['CarControlSP.Param'] = auto_field()
-  leadOne: 'LeadData' = field(default_factory=lambda: LeadData())
-  leadTwo: 'LeadData' = field(default_factory=lambda: LeadData())
-  intelligentCruiseButtonManagement: 'IntelligentCruiseButtonManagement' = field(default_factory=lambda: IntelligentCruiseButtonManagement())
-
-  @auto_dataclass
-  class Param:
-    key: str = auto_field()
-    value: bytes = auto_field()
-    type: 'CarControlSP.ParamType' = field(
-      default_factory=lambda: CarControlSP.ParamType.string
-    )
-
   class ParamType(StrEnum):
     string = auto()
     bool = auto()
@@ -161,6 +147,18 @@ class CarControlSP:
     time = auto()
     json = auto()
     bytes = auto()
+
+  @auto_dataclass
+  class Param:
+    key: str = auto_field()
+    value: bytes = auto_field()
+    type: 'CarControlSP.ParamType' = field(default_factory=lambda: CarControlSP.ParamType.string)
+
+  mads: 'ModularAssistiveDrivingSystem' = field(default_factory=ModularAssistiveDrivingSystem)
+  params: list['CarControlSP.Param'] = auto_field()
+  leadOne: 'LeadData' = field(default_factory=LeadData)
+  leadTwo: 'LeadData' = field(default_factory=LeadData)
+  intelligentCruiseButtonManagement: 'IntelligentCruiseButtonManagement' = field(default_factory=IntelligentCruiseButtonManagement)
 
 
 @auto_dataclass

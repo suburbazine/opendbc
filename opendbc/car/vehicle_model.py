@@ -45,6 +45,8 @@ class VehicleModel:
     self.cF: float = stiffness_factor * self.cF_orig
     self.cR: float = stiffness_factor * self.cR_orig
     self.sR: float = steer_ratio
+    self.sf: float = calc_slip_factor(self)
+    self._inv_sf: float = (1.0 / self.sf) if abs(self.sf) >= 1e-6 else 0.0
 
   def steady_state_sol(self, sa: float, u: float, roll: float) -> np.ndarray:
     """Returns the steady state solution.
@@ -76,7 +78,10 @@ class VehicleModel:
     Returns:
       Curvature factor [1/m]
     """
-    return (self.curvature_factor(u) * sa / self.sR) + self.roll_compensation(roll, u)
+    u2 = u * u
+    cf = (1. - self.chi) / (1. - self.sf * u2) / self.l
+    rc = 0 if self._inv_sf == 0.0 else (ACCELERATION_DUE_TO_GRAVITY * roll) / (self._inv_sf - u2)
+    return (cf * sa / self.sR) + rc
 
   def curvature_factor(self, u: float) -> float:
     """Returns the curvature factor.
@@ -88,8 +93,7 @@ class VehicleModel:
     Returns:
       Curvature factor [1/m]
     """
-    sf = calc_slip_factor(self)
-    return (1. - self.chi) / (1. - sf * u**2) / self.l
+    return (1. - self.chi) / (1. - self.sf * (u * u)) / self.l
 
   def get_steer_from_curvature(self, curv: float, u: float, roll: float) -> float:
     """Calculates the required steering wheel angle for a given curvature
@@ -102,8 +106,10 @@ class VehicleModel:
     Returns:
       Steering wheel angle [rad]
     """
-
-    return (curv - self.roll_compensation(roll, u)) * self.sR * 1.0 / self.curvature_factor(u)
+    u2 = u * u
+    cf = (1. - self.chi) / (1. - self.sf * u2) / self.l
+    rc = 0 if self._inv_sf == 0.0 else (ACCELERATION_DUE_TO_GRAVITY * roll) / (self._inv_sf - u2)
+    return (curv - rc) * self.sR * 1.0 / cf
 
   def roll_compensation(self, roll: float, u: float) -> float:
     """Calculates the roll-compensation to curvature
@@ -115,12 +121,9 @@ class VehicleModel:
     Returns:
       Roll compensation curvature [1/m]
     """
-    sf = calc_slip_factor(self)
-
-    if abs(sf) < 1e-6:
+    if self._inv_sf == 0.0:
       return 0
-    else:
-      return (ACCELERATION_DUE_TO_GRAVITY * roll) / ((1 / sf) - u**2)
+    return (ACCELERATION_DUE_TO_GRAVITY * roll) / (self._inv_sf - (u * u))
 
   def get_steer_from_yaw_rate(self, yaw_rate: float, u: float, roll: float) -> float:
     """Calculates the required steering wheel angle for a given yaw_rate

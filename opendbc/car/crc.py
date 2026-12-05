@@ -33,10 +33,11 @@ CRC16_XMODEM = _gen_crc16_table(0x1021)
 
 def mk_crc8_fun(table: list[int], init_crc: int = 0x00, xor_out: int = 0x00):
   init_reg = init_crc ^ xor_out
+  tbl = tuple(table)
 
-  def crc(data: bytes) -> int:
-    crc = init_reg
+  def crc(data: bytes, _tbl=tbl, _init=init_reg, _xor=xor_out) -> int:
+    c = _init
     for b in data:
-      crc = table[crc ^ b]
-    return crc ^ xor_out
+      c = _tbl[c ^ b]
+    return c ^ _xor
   return crc

@@ -118,7 +118,7 @@ class CarInterfaceBase(ABC, CarInterfaceBaseSP):
 
   def apply(self, c: structs.CarControl, c_sp: structs.CarControlSP, now_nanos: int | None = None) -> tuple[structs.CarControl.Actuators, list[CanData]]:
     if now_nanos is None:
-      now_nanos = int(time.monotonic() * 1e9)
+      now_nanos = time.monotonic_ns()
     return self.CC.update(c, c_sp, self.CS, now_nanos)
 
   @staticmethod
@@ -260,15 +260,23 @@ class CarInterfaceBase(ABC, CarInterfaceBaseSP):
 
   def update(self, can_packets: list[tuple[int, list[CanData]]]) -> tuple[structs.CarState, structs.CarStateSP]:
     # parse can
-    for cp in self.can_parsers.values():
+    can_parsers = self.can_parsers
+    for cp in can_parsers.values():
       if cp is not None:
         cp.update(can_packets)
 
     # get CarState
-    ret, ret_sp = self.CS.update(self.can_parsers)
+    ret, ret_sp = self.CS.update(can_parsers)
 
-    ret.canValid = all(cp.can_valid for cp in self.can_parsers.values())
-    ret.canTimeout = any(cp.bus_timeout for cp in self.can_parsers.values())
+    can_valid = True
+    can_timeout = False
+    for cp in can_parsers.values():
+      if not cp.can_valid:
+        can_valid = False
+      if cp.bus_timeout:
+        can_timeout = True
+    ret.canValid = can_valid
+    ret.canTimeout = can_timeout
 
     if ret.vEgoCluster == 0.0 and not self.v_ego_cluster_seen:
       ret.vEgoCluster = ret.vEgo
@@ -297,6 +305,7 @@ class CarStateBase(ABC):
     self.CP = CP
     self.CP_SP = CP_SP
     self.car_fingerprint = CP.carFingerprint
+    self._wheel_speed_factor = float(CP.wheelSpeedFactor)
     self.out = structs.CarState()
     self.out_sp = structs.CarStateSP()
 
@@ -324,15 +333,17 @@ class CarStateBase(ABC):
     pass
 
   def parse_wheel_speeds(self, cs, fl, fr, rl, rr, unit=CV.KPH_TO_MS):
-    cs.vEgoRaw = sum((fl, fr, rl, rr)) / 4 * unit * self.CP.wheelSpeedFactor
-    cs.vEgo, cs.aEgo = self.update_speed_kf(cs.vEgoRaw)
+    v_ego_raw = (fl + fr + rl + rr) * 0.25 * unit * self._wheel_speed_factor
+    cs.vEgoRaw = v_ego_raw
+    cs.vEgo, cs.aEgo = self.update_speed_kf(v_ego_raw)
 
   def update_speed_kf(self, v_ego_raw):
-    if abs(v_ego_raw - self.v_ego_kf.x[0][0]) > 2.0:  # Prevent large accelerations when car starts at non zero speed
-      self.v_ego_kf.set_x([[v_ego_raw], [0.0]])
+    kf = self.v_ego_kf
+    if abs(v_ego_raw - kf.x0_0) > 2.0:  # Prevent large accelerations when car starts at non zero speed
+      kf.x0_0 = float(v_ego_raw)
+      kf.x1_0 = 0.0
 
-    v_ego_x = self.v_ego_kf.update(v_ego_raw)
-    return float(v_ego_x[0]), float(v_ego_x[1])
+    return kf.update_scalar(v_ego_raw)
 
   def update_blinker_from_lamp(self, blinker_time: int, left_blinker_lamp: bool, right_blinker_lamp: bool):
     """Update blinkers from lights. Enable output when light was seen within the last `blinker_time`
@@ -344,9 +355,14 @@ class CarStateBase(ABC):
 
   def update_steering_pressed(self, steering_pressed, steering_pressed_min_count):
     """Applies filtering on steering pressed for noisy driver torque signals."""
-    self.steering_pressed_cnt += 1 if steering_pressed else -1
-    self.steering_pressed_cnt = int(np.clip(self.steering_pressed_cnt, 0, steering_pressed_min_count * 2 + 1))
-    return self.steering_pressed_cnt > steering_pressed_min_count
+    cnt = self.steering_pressed_cnt + (1 if steering_pressed else -1)
+    max_cnt = steering_pressed_min_count * 2 + 1
+    if cnt < 0:
+      cnt = 0
+    elif cnt > max_cnt:
+      cnt = max_cnt
+    self.steering_pressed_cnt = cnt
+    return cnt > steering_pressed_min_count
 
   def update_blinker_from_stalk(self, blinker_time: int, left_blinker_stalk: bool, right_blinker_stalk: bool):
     """Update blinkers from stalk position. When stalk is seen the blinker will be on for at least blinker_time,
@@ -383,6 +399,9 @@ class CarStateBase(ABC):
   def parse_gear_shifter(gear: str | None) -> structs.CarState.GearShifter:
     if gear is None:
       return GearShifter.unknown
+    res = GEAR_SHIFTER_MAP.get(gear)
+    if res is not None:
+      return res
     return GEAR_SHIFTER_MAP.get(gear.upper(), GearShifter.unknown)
 
   @staticmethod

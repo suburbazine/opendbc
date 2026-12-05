@@ -4,8 +4,6 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-import numpy as np
-
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.can_definitions import CanData
 from opendbc.car.hyundai import hyundaican, hyundaicanfd
@@ -19,6 +17,7 @@ BUTTON_COPIES = 2
 BUTTON_COPIES_TIME = 7
 BUTTON_COPIES_TIME_IMPERIAL = [BUTTON_COPIES_TIME + 3, 70]
 BUTTON_COPIES_TIME_METRIC = [BUTTON_COPIES_TIME, 40]
+_FLAG_CANFD_ALT_BUTTONS = HyundaiFlags.CANFD_ALT_BUTTONS.value
 
 BUTTONS = {
   SendButtonState.increase: Buttons.RES_ACCEL,
@@ -33,7 +32,13 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
   def create_can_mock_button_messages(self, packer, CS, send_button) -> list[CanData]:
     can_sends = []
     copies_xp = BUTTON_COPIES_TIME_METRIC if CS.is_metric else BUTTON_COPIES_TIME_IMPERIAL
-    copies = int(np.interp(BUTTON_COPIES_TIME, copies_xp, [1, BUTTON_COPIES]))
+    x0, x1 = copies_xp[0], copies_xp[1]
+    if BUTTON_COPIES_TIME <= x0:
+      copies = 1
+    elif BUTTON_COPIES_TIME >= x1:
+      copies = BUTTON_COPIES
+    else:
+      copies = int(1 + (BUTTON_COPIES_TIME - x0) * (BUTTON_COPIES - 1) / (x1 - x0))
 
     # send resume at a max freq of 10Hz
     if (self.frame - self.last_button_frame) * DT_CTRL > 0.1:
@@ -46,7 +51,7 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
 
   def create_canfd_mock_button_messages(self, packer, CS, CAN, send_button) -> list[CanData]:
     can_sends = []
-    if self.CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
+    if self.CP.flags & _FLAG_CANFD_ALT_BUTTONS:
       # TODO: resume for alt button cars
       pass
     else:
@@ -61,18 +66,16 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
     return can_sends
 
   def update(self, CS, CC_SP, packer, frame, last_button_frame, CAN) -> list[CanData]:
-    can_sends = []
     self.CC_SP = CC_SP
-    self.ICBM = CC_SP.intelligentCruiseButtonManagement
+    icbm = CC_SP.intelligentCruiseButtonManagement
+    self.ICBM = icbm
     self.frame = frame
     self.last_button_frame = last_button_frame
 
-    if self.ICBM.sendButton != SendButtonState.none:
-      send_button = BUTTONS[self.ICBM.sendButton]
+    if icbm.sendButton == SendButtonState.none:
+      return []
 
-      if self.CP.carFingerprint in CANFD_CAR:
-        can_sends.extend(self.create_canfd_mock_button_messages(packer, CS, CAN, send_button))
-      else:
-        can_sends.extend(self.create_can_mock_button_messages(packer, CS, send_button))
-
-    return can_sends
+    send_button = BUTTONS[icbm.sendButton]
+    if self.CP.carFingerprint in CANFD_CAR:
+      return self.create_canfd_mock_button_messages(packer, CS, CAN, send_button)
+    return self.create_can_mock_button_messages(packer, CS, send_button)

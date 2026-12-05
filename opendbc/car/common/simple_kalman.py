@@ -14,18 +14,23 @@ def get_kalman_gain(dt, A, C, Q, R, iterations=100):
 class KF1D:
   # this EKF assumes constant covariance matrix, so calculations are much simpler
   # the Kalman gain also needs to be precomputed using the control module
+  __slots__ = (
+    'x0_0', 'x1_0', 'A0_0', 'A0_1', 'A1_0', 'A1_1',
+    'C0_0', 'C0_1', 'K0_0', 'K1_0',
+    'A_K_0', 'A_K_1', 'A_K_2', 'A_K_3',
+  )
 
   def __init__(self, x0, A, C, K):
-    self.x0_0 = x0[0][0]
-    self.x1_0 = x0[1][0]
-    self.A0_0 = A[0][0]
-    self.A0_1 = A[0][1]
-    self.A1_0 = A[1][0]
-    self.A1_1 = A[1][1]
-    self.C0_0 = C[0]
-    self.C0_1 = C[1]
-    self.K0_0 = K[0][0]
-    self.K1_0 = K[1][0]
+    self.x0_0 = float(x0[0][0])
+    self.x1_0 = float(x0[1][0])
+    self.A0_0 = float(A[0][0])
+    self.A0_1 = float(A[0][1])
+    self.A1_0 = float(A[1][0])
+    self.A1_1 = float(A[1][1])
+    self.C0_0 = float(C[0])
+    self.C0_1 = float(C[1])
+    self.K0_0 = float(K[0][0])
+    self.K1_0 = float(K[1][0])
 
     self.A_K_0 = self.A0_0 - self.K0_0 * self.C0_0
     self.A_K_1 = self.A0_1 - self.K0_0 * self.C0_1
@@ -43,12 +48,19 @@ class KF1D:
     x1_0 = self.A_K_2 * self.x0_0 + self.A_K_3 * self.x1_0 + self.K1_0 * meas
     self.x0_0 = x0_0
     self.x1_0 = x1_0
-    return [self.x0_0, self.x1_0]
+    return [x0_0, x1_0]
+
+  def update_scalar(self, meas: float) -> tuple[float, float]:
+    x0_0 = self.A_K_0 * self.x0_0 + self.A_K_1 * self.x1_0 + self.K0_0 * meas
+    x1_0 = self.A_K_2 * self.x0_0 + self.A_K_3 * self.x1_0 + self.K1_0 * meas
+    self.x0_0 = x0_0
+    self.x1_0 = x1_0
+    return x0_0, x1_0
 
   @property
   def x(self):
     return [[self.x0_0], [self.x1_0]]
 
   def set_x(self, x):
-    self.x0_0 = x[0][0]
-    self.x1_0 = x[1][0]
+    self.x0_0 = float(x[0][0])
+    self.x1_0 = float(x[1][0])

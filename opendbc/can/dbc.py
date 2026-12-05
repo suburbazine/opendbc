@@ -1,7 +1,7 @@
 import re
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 
 from opendbc import DBC_PATH, get_generated_dbcs
@@ -44,7 +44,7 @@ class SignalType:
   MG_CHECKSUM = 17
 
 
-@dataclass
+@dataclass(slots=True)
 class Signal:
   name: str
   start_bit: int
@@ -58,13 +58,64 @@ class Signal:
   type: int = SignalType.DEFAULT
   calc_checksum: 'Callable[[int, Signal, bytearray], int] | None' = None
   checksum_fields: tuple['Signal', ...] = ()
+  _mask: int = field(init=False, repr=False, compare=False)
+  _sign_bit: int = field(init=False, repr=False, compare=False)
+  _sign_sub: int = field(init=False, repr=False, compare=False)
+  _start_byte: int = field(init=False, repr=False, compare=False)
+  _end_byte: int = field(init=False, repr=False, compare=False)
+  _end_byte_p1: int = field(init=False, repr=False, compare=False)
+  _lsb_byte: int = field(init=False, repr=False, compare=False)
+  _lsb_bit: int = field(init=False, repr=False, compare=False)
+  _single_byte: bool = field(init=False, repr=False, compare=False)
+  _full_byte: bool = field(init=False, repr=False, compare=False)
+  _byte_mask_inv: int = field(init=False, repr=False, compare=False)
+  _be_end_bit: int = field(init=False, repr=False, compare=False)
+  _is_unit_scale: bool = field(init=False, repr=False, compare=False)
+  _is_counter: bool = field(init=False, repr=False, compare=False)
+
+  def __post_init__(self) -> None:
+    size = self.size
+    self._mask = (1 << size) - 1
+    if self.is_signed and size > 0:
+      self._sign_bit = 1 << (size - 1)
+      self._sign_sub = 1 << size
+    else:
+      self._sign_bit = 0
+      self._sign_sub = 0
+    lsb_byte = self.lsb // 8
+    msb_byte = self.msb // 8
+    self._lsb_byte = lsb_byte
+    self._lsb_bit = self.lsb & 7
+    if self.is_little_endian:
+      self._start_byte = lsb_byte
+      self._end_byte = msb_byte
+      self._be_end_bit = 0
+    else:
+      self._start_byte = msb_byte
+      self._end_byte = lsb_byte
+      self._be_end_bit = (lsb_byte + 1) * 8 - self._lsb_bit
+    self._end_byte_p1 = self._end_byte + 1
+    self._single_byte = self._start_byte == self._end_byte
+    self._full_byte = self._single_byte and self._lsb_bit == 0 and size == 8
+    self._byte_mask_inv = (~(self._mask << self._lsb_bit)) & 0xFF if self._single_byte else 0
+    self._is_unit_scale = self.factor == 1.0 and self.offset == 0.0
+    self._is_counter = self.type == SignalType.COUNTER or self.name == "COUNTER"
 
   def get_raw_value(self, dat: bytes | bytearray) -> int:
+    if self._end_byte < len(dat):
+      if self._single_byte:
+        if self._full_byte:
+          return dat[self._start_byte]
+        return (dat[self._start_byte] >> self._lsb_bit) & self._mask
+      if self.is_little_endian:
+        return (int.from_bytes(dat[self._start_byte:self._end_byte_p1], 'little') >> self._lsb_bit) & self._mask
+      return (int.from_bytes(dat[self._start_byte:self._end_byte_p1], 'big') >> self._lsb_bit) & self._mask
     ret = 0
     i = self.msb // 8
     bits = self.size
-    while 0 <= i < len(dat) and bits > 0:
-      lsb = self.lsb if (self.lsb // 8) == i else i * 8
+    dat_len = len(dat)
+    while 0 <= i < dat_len and bits > 0:
+      lsb = self.lsb if self._lsb_byte == i else i * 8
       msb = self.msb if (self.msb // 8) == i else (i + 1) * 8 - 1
       size = msb - lsb + 1
       d = (dat[i] >> (lsb - (i * 8))) & ((1 << size) - 1)
@@ -74,15 +125,18 @@ class Signal:
     return ret
 
 
-@dataclass
+@dataclass(slots=True)
 class Msg:
   name: str
   address: int
   size: int
   sigs: dict[str, Signal]
+  counter_sig: Signal | None = field(default=None, init=False, repr=False, compare=False)
+  checksum_sig: Signal | None = field(default=None, init=False, repr=False, compare=False)
+  _fast_le_pack: bool = field(default=False, init=False, repr=False, compare=False)
 
 
-@dataclass
+@dataclass(slots=True)
 class Val:
   name: str
   address: int
@@ -184,12 +238,28 @@ class DBC:
         val_def = " ".join(words).strip()
         self.vals.append(Val(sgname, val_addr, val_def))
     for addr, sigs in signals_temp.items():
-      self.msgs[addr].sigs = sigs
+      msg = self.msgs[addr]
+      msg.sigs = sigs
       if checksum_state and checksum_state.checksum_fields and addr in checksum_state.checksum_fields:
         fields = tuple(sigs[name] for name in checksum_state.checksum_fields[addr])
         for sig in sigs.values():
           if sig.calc_checksum:
             sig.checksum_fields = fields
+      msg.counter_sig = next((s for s in sigs.values() if s._is_counter), None)
+      msg.checksum_sig = next((s for s in sigs.values() if s.type > SignalType.COUNTER), None)
+      all_le_in_bounds = msg.size > 0
+      used_bits = 0
+      max_bit = msg.size * 8
+      for s in sigs.values():
+        if not s.is_little_endian or s.msb >= max_bit:
+          all_le_in_bounds = False
+          break
+        sig_bits = s._mask << s.lsb
+        if used_bits & sig_bits:
+          all_le_in_bounds = False
+          break
+        used_bits |= sig_bits
+      msg._fast_le_pack = all_le_in_bounds
 
 
 # ***** checksum functions *****
@@ -267,3 +337,4 @@ def set_signal_type(sig: Signal, chk: ChecksumState | None, dbc_name: str, line_
       sig.calc_checksum = chk.calc_checksum
     elif sig.name == "COUNTER":
       sig.type = SignalType.COUNTER
+  sig._is_counter = sig.type == SignalType.COUNTER or sig.name == "COUNTER"

@@ -9,7 +9,12 @@ from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
 
 
+_FLAG_CANFD = HyundaiFlags.CANFD.value
+
+
 class LeadData(ABC):
+  __slots__ = ('object_gap', 'lead_distance', 'lead_rel_speed', 'lead_visible')
+
   def __init__(self, object_gap: int, lead_distance: float, lead_rel_speed: float, lead_visible: bool):
     self.object_gap = object_gap
     self.lead_distance = lead_distance
@@ -23,12 +28,16 @@ class LeadData(ABC):
 
 
 class CanLeadData(LeadData):
+  __slots__ = ()
+
   @property
   def object_rel_gap(self) -> int:
     return 0 if self.lead_distance == 0 else 2 if self.lead_rel_speed < -0.2 else 1
 
 
 class CanFdLeadData(LeadData):
+  __slots__ = ()
+
   @property
   def object_rel_gap(self) -> int:
     return 0 if not self.lead_visible else 2 if self.lead_rel_speed < 0 else 1
@@ -111,7 +120,7 @@ class LeadDataCarController:
 
   @property
   def lead_data(self) -> CanLeadData | CanFdLeadData:
-    if self.CP.flags & HyundaiFlags.CANFD:
+    if self.CP.flags & _FLAG_CANFD:
       return CanFdLeadData(self.object_gap, self.lead_distance, self.lead_rel_speed, self.lead_visible)
 
     return CanLeadData(self.object_gap, self.lead_distance, self.lead_rel_speed, self.lead_visible)
