@@ -167,7 +167,7 @@ class LongitudinalController:
       else:
         self.jerk_upper, self.jerk_lower = self.car_config.scc14_jerk
 
-  def calculate_accel(self, CC: structs.CarControl, CS: CarStateBase | None = None) -> None:
+  def calculate_accel(self, CC: structs.CarControl, CS=None) -> None:
     if not self.enabled:
       self.desired_accel = self.actual_accel = self.accel_cmd
       return

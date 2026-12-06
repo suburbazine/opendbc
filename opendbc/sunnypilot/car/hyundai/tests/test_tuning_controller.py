@@ -245,10 +245,10 @@ class TestSCC14Families(ControllerTest):
     t = self.step(0.50)
     self.assertAlmostEqual(t.actual_accel, 0.50)
 
-    # Standstill handoff (StopReq=1): zeroes accel cleanly like stock Stinger SCC
+    # Standstill handoff (StopReq=1): passes through accel without low-speed brake offset, with CF_VSM_DecCmdAct=1
     self.CS.out.vEgo = 0.25
     t = self.step(-0.90, LongCtrlState.stopping)
-    self.assertEqual((t.stopping, t.desired_accel, t.actual_accel), (True, 0.0, 0.0))
+    self.assertEqual((t.stopping, t.dec_cmd_act, t.desired_accel, t.actual_accel), (True, True, -0.90, -0.90))
 
     # Other SCC14Family.NONE cars remain unaffected
     self.drive("GENESIS_G70")
@@ -265,9 +265,9 @@ class TestSCC14Families(ControllerTest):
     # Clipped strictly to CarControllerParams.ACCEL_MAX (2.0)
     self.assertAlmostEqual(self.step(1.80).actual_accel, 2.0)
 
-    # Standstill hold (StopReq=1): never injects launch offset
+    # Standstill hold (StopReq=1): never injects launch offset, with CF_VSM_DecCmdAct=1
     t = self.step(0.20, LongCtrlState.stopping)
-    self.assertEqual((t.stopping, t.desired_accel, t.actual_accel), (True, 0.0, 0.0))
+    self.assertEqual((t.stopping, t.dec_cmd_act, t.desired_accel, t.actual_accel), (True, True, 0.20, 0.20))
 
     # Speed fadeout across 0.5..1.8 m/s
     self.CS.out.vEgo = 1.15

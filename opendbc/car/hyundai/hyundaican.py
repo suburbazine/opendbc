@@ -1,4 +1,3 @@
-from opendbc.can.packer import set_value
 from opendbc.car.crc import CRC8J1850, mk_crc8_fun
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
 
@@ -125,7 +124,7 @@ def create_lkas11(packer, frame, CP, apply_torque, steer_req,
 
   chk_sig = msg.sigs.get("CF_Lkas_Chksum")
   if chk_sig is not None:
-    set_value(dat, chk_sig, checksum)
+    packer._set_value(dat, chk_sig, checksum)
 
   return msg.address, bytes(dat), 0
 
@@ -207,7 +206,7 @@ def create_acc_commands(packer, enabled, accel, upper_jerk, idx, lead_data: Lead
         nibble_sum = sum(ns[b] for b in d)
       chk_sig = scc12_msg.sigs.get("CR_VSM_ChkSum")
       if chk_sig is not None:
-        set_value(d, chk_sig, 0x10 - (nibble_sum & 0xF))
+        packer._set_value(d, chk_sig, 0x10 - (nibble_sum & 0xF))
     commands.append((scc12_msg.address, bytes(d), 0))
   else:
     commands.append(packer.make_can_msg("SCC12", 0, scc12_values))
@@ -241,7 +240,7 @@ def create_acc_commands(packer, enabled, accel, upper_jerk, idx, lead_data: Lead
       fca11_dat = packer._pack_msg(fca11_msg, fca11_values)
       chk_sig = fca11_msg.sigs.get("CR_FCA_ChkSum")
       if chk_sig is not None:
-        set_value(fca11_dat, chk_sig, hyundai_checksum(fca11_dat[:7]))
+        packer._set_value(fca11_dat, chk_sig, hyundai_checksum(fca11_dat[:7]))
       commands.append((fca11_msg.address, bytes(fca11_dat), 0))
     else:
       commands.append(packer.make_can_msg("FCA11", 0, fca11_values))

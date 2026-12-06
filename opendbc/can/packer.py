@@ -151,3 +151,6 @@ def set_value(msg: bytearray, sig: Signal, ival: int) -> None:
     bits -= size
     ival >>= size
     i += step
+
+
+CANPacker._set_value = staticmethod(set_value)
