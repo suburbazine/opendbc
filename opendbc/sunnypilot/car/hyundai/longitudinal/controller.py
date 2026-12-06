@@ -71,13 +71,20 @@ ISO_JERK_LOWER_V = [5.0, 2.5]
 # decel offset below ~7 km/h (1.7..2.3 m/s). Blend smoothly with speed and commanded braking.
 LOW_SPEED_CREEP_V_BP = [1.7, 2.3]
 LOW_SPEED_CREEP_A_BP = [0.0, 0.25]
+# Measured from 11,004 steady Kia Stinger 3.3T frames: coast-to-hydraulic-pad transition across
+# -0.35..-0.75 m/s^2 under-brakes by ~0.13 m/s^2 before hydraulic pads bite linearly by -0.70 m/s^2.
+MID_BRAKE_DEADBAND_BP = [0.22, 0.40, 0.62, 0.85]
+MID_BRAKE_DEADBAND_V = [0.0, 1.0, 1.0, 0.0]
+MID_BRAKE_DEADBAND_V_BP = [2.0, 4.0]
 # Measured from Kia Stinger 3.3T autonomous launches: ESC holds standstill brakes until aReq
-# crosses ~+0.36..+0.60 m/s^2 (~1.0 s motionless delay), and light accel (+0.05..+0.30 m/s^2)
-# delivers 19..75% before tracking reaches ~100% by +0.50 m/s^2.
+# crosses ~+0.36..+0.60 m/s^2 (~1.0 s motionless delay), and low-speed light accel has deadband,
+# while above ~15 mph (6.7 m/s) ESC already tracks aReqValue at ~1.05..1.09x (+0.008 m/s^2 error).
+# Taper low_accel_deadband_offset out across 4.0..8.0 m/s (9..18 mph) to prevent cruise over-gain.
 LAUNCH_ACCEL_V_BP = [0.5, 1.8]
 LAUNCH_ACCEL_A_BP = [0.02, 0.12]
 LOW_ACCEL_DEADBAND_BP = [0.02, 0.12, 0.25, 0.50]
 LOW_ACCEL_DEADBAND_V = [0.0, 1.0, 1.0, 0.0]
+LOW_ACCEL_DEADBAND_V_BP = [4.0, 8.0]
 
 
 @dataclass(slots=True)
@@ -183,20 +190,28 @@ class LongitudinalController:
     else:
       accel_cmd = self.accel_cmd
       if not self.stopping and CS is not None:
-        if cfg.low_speed_brake_offset > 0.0 and accel_cmd < 0.0:
-          v_scale = _interp2(CS.out.vEgo, LOW_SPEED_CREEP_V_BP, 1.0, 0.0)
-          a_scale = _interp2(-accel_cmd, LOW_SPEED_CREEP_A_BP, 0.0, 1.0)
-          accel_cmd -= cfg.low_speed_brake_offset * v_scale * a_scale
+        v_ego = CS.out.vEgo
+        if accel_cmd < 0.0:
+          neg_cmd = -accel_cmd
+          if cfg.low_speed_brake_offset > 0.0:
+            v_scale = _interp2(v_ego, LOW_SPEED_CREEP_V_BP, 1.0, 0.0)
+            a_scale = _interp2(neg_cmd, LOW_SPEED_CREEP_A_BP, 0.0, 1.0)
+            accel_cmd -= cfg.low_speed_brake_offset * v_scale * a_scale
+          if cfg.mid_brake_deadband_offset > 0.0:
+            mv_scale = _interp2(v_ego, MID_BRAKE_DEADBAND_V_BP, 0.0, 1.0)
+            ma_scale = _interp(neg_cmd, MID_BRAKE_DEADBAND_BP, MID_BRAKE_DEADBAND_V)
+            accel_cmd -= cfg.mid_brake_deadband_offset * mv_scale * ma_scale
         elif accel_cmd > 0.0:
           launch_add = 0.0
           if cfg.launch_accel_offset > 0.0:
-            v_scale = _interp2(CS.out.vEgo, LAUNCH_ACCEL_V_BP, 1.0, 0.0)
+            v_scale = _interp2(v_ego, LAUNCH_ACCEL_V_BP, 1.0, 0.0)
             a_scale = _interp2(accel_cmd, LAUNCH_ACCEL_A_BP, 0.0, 1.0)
             launch_add = cfg.launch_accel_offset * v_scale * a_scale
           deadband_add = 0.0
           if cfg.low_accel_deadband_offset > 0.0:
+            dv_scale = _interp2(v_ego, LOW_ACCEL_DEADBAND_V_BP, 1.0, 0.0)
             d_scale = _interp(accel_cmd, LOW_ACCEL_DEADBAND_BP, LOW_ACCEL_DEADBAND_V)
-            deadband_add = cfg.low_accel_deadband_offset * d_scale
+            deadband_add = cfg.low_accel_deadband_offset * dv_scale * d_scale
           accel_cmd += launch_add if launch_add >= deadband_add else deadband_add
       if accel_cmd < _ACCEL_MIN:
         accel_cmd = _ACCEL_MIN

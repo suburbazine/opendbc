@@ -275,8 +275,8 @@ class TestSCC14Families(ControllerTest):
     self.CS.out.vEgo = 1.8
     self.assertAlmostEqual(self.step(0.50).actual_accel, 0.50)
 
-    # Cruise speeds: low_accel_deadband_offset fills +0.02..+0.50 and leaves >= 0.50 untouched
-    self.CS.out.vEgo = 10.0
+    # Low-speed moving (<= 4 m/s): low_accel_deadband_offset fills +0.02..+0.50 and leaves >= 0.50 untouched
+    self.CS.out.vEgo = 3.0
     self.assertAlmostEqual(self.step(0.02).actual_accel, 0.02)
     self.assertAlmostEqual(self.step(0.12).actual_accel, 0.20)
     self.assertAlmostEqual(self.step(0.25).actual_accel, 0.33)
@@ -284,12 +284,34 @@ class TestSCC14Families(ControllerTest):
     self.assertAlmostEqual(self.step(0.50).actual_accel, 0.50)
     self.assertAlmostEqual(self.step(1.50).actual_accel, 1.50)
 
+    # Speed fadeout of low_accel_deadband_offset across 4.0..8.0 m/s (cruise tracks ESC 1:1 with zero over-gain)
+    self.CS.out.vEgo = 6.0
+    self.assertAlmostEqual(self.step(0.20).actual_accel, 0.24)
+    self.CS.out.vEgo = 10.0
+    self.assertAlmostEqual(self.step(0.20).actual_accel, 0.20)
+    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.12)
+
+    # Mid-brake deadband bridge across -0.22..-0.85 m/s^2 above creep speed (>= 4 m/s)
+    self.CS.out.vEgo = 15.0
+    self.assertAlmostEqual(self.step(-0.20).actual_accel, -0.20)
+    self.assertAlmostEqual(self.step(-0.50).actual_accel, -0.62)
+    self.assertAlmostEqual(self.step(-0.85).actual_accel, -0.85)
+    self.assertAlmostEqual(self.step(-1.50).actual_accel, -1.50)
+
+    # Stinger gentle closed-loop kiV tune applied cleanly via get_longitudinal_tune
+    cp_stinger = SimpleNamespace(carFingerprint=CAR.KIA_STINGER, longitudinalActuatorDelay=0.0,
+                                 longitudinalTuning=SimpleNamespace(kiBP=[0.0], kiV=[0.0]))
+    get_longitudinal_tune(cp_stinger)
+    self.assertEqual(cp_stinger.longitudinalTuning.kiV, [0.05, 0.06, 0.05])
+
     # Other SCC14Family.NONE cars remain unaffected
     self.drive("GENESIS_G70")
     self.CS.out.vEgo = 0.0
     self.assertAlmostEqual(self.step(0.12).actual_accel, 0.12)
-    self.CS.out.vEgo = 10.0
+    self.CS.out.vEgo = 3.0
     self.assertAlmostEqual(self.step(0.25).actual_accel, 0.25)
+    self.CS.out.vEgo = 15.0
+    self.assertAlmostEqual(self.step(-0.50).actual_accel, -0.50)
 
   def test_stepped(self):
     self.drive("HYUNDAI_TUCSON_4TH_GEN", cp_flags=HyundaiFlags.CANFD)

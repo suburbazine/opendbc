@@ -24,6 +24,9 @@ def get_car_config(CP: structs.CarParams) -> CarTuningConfig:
 def get_longitudinal_tune(CP: structs.CarParams) -> None:
   config = get_car_config(CP)
   CP.longitudinalActuatorDelay = config.longitudinal_actuator_delay
+  if any(config.ki_v):
+    CP.longitudinalTuning.kiBP = list(config.ki_bp)
+    CP.longitudinalTuning.kiV = list(config.ki_v)
 
 
 def jerk_limited_integrator(desired_accel, last_accel, jerk_upper, jerk_lower, dt) -> float:
