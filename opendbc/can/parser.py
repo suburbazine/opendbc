@@ -1,7 +1,7 @@
 import math
 import numbers
 from collections import defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from opendbc.car.carlog import carlog
@@ -92,6 +92,10 @@ class MessageState:
     counter_failed = False
     ignore_checksum = self.ignore_checksum
     ignore_counter = self.ignore_counter
+    if ignore_checksum and ignore_counter:
+      return True
+    counter = 0
+    counter_sig = None
     for sig in self._check_sigs:
       tmp = sig.get_raw_value(dat)
       if sig.is_signed and tmp >= sig._sign_bit:
@@ -101,9 +105,11 @@ class MessageState:
         if tmp != expected_checksum:
           checksum_failed = True
           self.rate_limited_log(nanos, f"checksum failed: received {hex(tmp)}, calculated {hex(expected_checksum)}")
-      if not ignore_counter and sig.type == 1:  # COUNTER
-        if not self.update_counter(tmp, sig.size):
-          counter_failed = True
+      if not ignore_counter and sig.type == 1:  # COUNTER, which may be split across signals
+        counter |= tmp << sig.counter_shift
+        counter_sig = sig
+    if not ignore_counter and counter_sig is not None:
+      counter_failed = not self.update_counter(counter, counter_sig.max_counter)
     return not (checksum_failed or counter_failed)
 
   def _maybe_learn_freq(self) -> None:
@@ -210,8 +216,8 @@ class MessageState:
       self._maybe_learn_freq()
     return True
 
-  def update_counter(self, cur_count: int, cnt_size: int) -> bool:
-    if ((self.counter + 1) & ((1 << cnt_size) - 1)) != cur_count:
+  def update_counter(self, cur_count: int, max_counter: int) -> bool:
+    if (self.counter + 1) % (max_counter + 1) != cur_count:
       self.counter_fail = min(self.counter_fail + 1, MAX_BAD_COUNTER)
     elif self.counter_fail > 0:
       self.counter_fail -= 1
@@ -269,7 +275,7 @@ class VLDict(dict):
 
 
 class CANParser:
-  def __init__(self, dbc_name: str, messages: list[tuple[str | int, int]], bus: int):
+  def __init__(self, dbc_name: str, messages: Sequence[tuple[str | int, float]], bus: int):
     self.dbc_name: str = dbc_name
     self.bus: int = bus
     self.dbc = DBC(dbc_name)
@@ -299,6 +305,7 @@ class CANParser:
     self.can_invalid_cnt: int = CAN_INVALID_CNT
     self.last_nonempty_nanos: int = 0
     self._last_update_nanos: int = 0
+    self._last_invalid_log_nanos: int | None = None
 
   def _update_bus_timeout_cache(self) -> None:
     states = self._states
@@ -309,7 +316,7 @@ class CANParser:
         threshold = st.timeout_threshold
     self._bus_timeout_threshold = threshold
 
-  def _add_message(self, name_or_addr: str | int, freq: int | None = None) -> None:
+  def _add_message(self, name_or_addr: str | int, freq: float | None = None) -> None:
     if isinstance(name_or_addr, numbers.Number):
       msg = self.dbc.addr_to_msg.get(int(name_or_addr))
     else:
@@ -332,6 +339,8 @@ class CANParser:
       size=msg.size,
       signals=list(msg.sigs.values()),
       ignore_alive=freq is not None and math.isnan(freq),
+      ignore_checksum=self.dbc.checksum_state.ignore_checksum if self.dbc.checksum_state else False,
+      ignore_counter=self.dbc.checksum_state.ignore_counter if self.dbc.checksum_state else False,
     )
     if freq is not None and freq > 0:
       state.frequency = freq
@@ -358,13 +367,23 @@ class CANParser:
     valid = True
     counters_valid = True
     last_update = self._last_update_nanos
+    invalid_messages: list[int] | None = None
     for state in self._states:
       if state.counter_fail >= MAX_BAD_COUNTER:
         counters_valid = False
         state.rate_limited_log(last_update, f"counter invalid, {state.counter_fail=} {MAX_BAD_COUNTER=}")
       if not state.ignore_alive and (not state.timestamps or (last_update - state._last_ts) > state.timeout_threshold):
         valid = False
-        state.rate_limited_log(last_update, "not valid (timeout or missing)")
+        if invalid_messages is None:
+          invalid_messages = [state.address]
+        else:
+          invalid_messages.append(state.address)
+
+    if invalid_messages and (self._last_invalid_log_nanos is None or
+                             last_update - self._last_invalid_log_nanos >= 10_000_000_000):
+      messages = ', '.join(f"{hex(addr)} {self.message_states[addr].name}" for addr in sorted(invalid_messages))
+      carlog.warning(f"CANParser: bus {self.bus} not valid (timeout or missing): {messages}")
+      self._last_invalid_log_nanos = last_update
 
     # TODO: probably only want to increment this once per update() call
     self.can_invalid_cnt = 0 if valid else min(self.can_invalid_cnt + 1, CAN_INVALID_CNT)

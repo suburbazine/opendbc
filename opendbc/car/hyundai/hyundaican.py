@@ -3,7 +3,7 @@ from opendbc.car.crc import CRC8J1850, mk_crc8_fun
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
 
 from opendbc.sunnypilot.car.hyundai.escc import EnhancedSmartCruiseControl
-from opendbc.sunnypilot.car.hyundai.lead_data_ext import CanLeadData
+from opendbc.sunnypilot.car.hyundai.lead_data_ext import LeadData
 
 hyundai_checksum = mk_crc8_fun(CRC8J1850, init_crc=0xFD, xor_out=0xDF)
 
@@ -157,7 +157,7 @@ def create_lfahda_mfc(packer, enabled, lfa_icon):
   return packer.make_can_msg("LFAHDA_MFC", 0, values)
 
 
-def create_acc_commands(packer, enabled, accel, upper_jerk, idx, lead_data: CanLeadData,
+def create_acc_commands(packer, enabled, accel, upper_jerk, idx, lead_data: LeadData,
                         hud_control, set_speed, stopping, long_override, use_fca, CP,
                         main_cruise_enabled, tuning, ESCC: EnhancedSmartCruiseControl | None = None):
   commands = []
@@ -181,6 +181,7 @@ def create_acc_commands(packer, enabled, accel, upper_jerk, idx, lead_data: CanL
   scc12_values = {
     "ACCMode": 2 if enabled and long_override else 1 if enabled else 0,
     "StopReq": 1 if tuning.stopping else 0,
+    "CF_VSM_DecCmdAct": 1 if tuning.dec_cmd_act else 0,
     "aReqRaw": tuning.desired_accel,
     "aReqValue": tuning.actual_accel,  # stock ramps up and down respecting jerk limit until it reaches aReqRaw
     "CR_VSM_Alive": idx % 0xF,
@@ -198,14 +199,15 @@ def create_acc_commands(packer, enabled, accel, upper_jerk, idx, lead_data: CanL
   scc12_msg = name_to_msg.get("SCC12")
   if scc12_msg is not None:
     d = packer._pack_msg(scc12_msg, scc12_values)
-    ns = _NIBBLE_SUM
-    if len(d) == 8:
-      nibble_sum = ns[d[0]] + ns[d[1]] + ns[d[2]] + ns[d[3]] + ns[d[4]] + ns[d[5]] + ns[d[6]] + ns[d[7]]
-    else:
-      nibble_sum = sum(ns[b] for b in d)
-    chk_sig = scc12_msg.sigs.get("CR_VSM_ChkSum")
-    if chk_sig is not None:
-      set_value(d, chk_sig, 0x10 - (nibble_sum & 0xF))
+    if not scc12_msg.checksum_sigs:
+      ns = _NIBBLE_SUM
+      if len(d) == 8:
+        nibble_sum = ns[d[0]] + ns[d[1]] + ns[d[2]] + ns[d[3]] + ns[d[4]] + ns[d[5]] + ns[d[6]] + ns[d[7]]
+      else:
+        nibble_sum = sum(ns[b] for b in d)
+      chk_sig = scc12_msg.sigs.get("CR_VSM_ChkSum")
+      if chk_sig is not None:
+        set_value(d, chk_sig, 0x10 - (nibble_sum & 0xF))
     commands.append((scc12_msg.address, bytes(d), 0))
   else:
     commands.append(packer.make_can_msg("SCC12", 0, scc12_values))
@@ -270,3 +272,14 @@ def create_acc_opt(packer, CP, ESCC: EnhancedSmartCruiseControl | None = None):
 
 def create_frt_radar_opt(packer):
   return packer.make_can_msg("FRT_RADAR11", 0, _FRT_RADAR11_VALUES)
+
+
+def hyundai_can_checksum(address: int, sig, d: bytearray) -> int:
+  if address == 0x386:
+    checksum = sum((b & (0x3F if i % 2 else 0xFF)).bit_count() for i, b in enumerate(d)) ^ 9
+    return (checksum >> (2 if sig.name.endswith("_MSB") else 0)) & 0x3
+
+  if address == 0x394:
+    d = d[:7]
+  ns = _NIBBLE_SUM
+  return (sig.get_raw_value(d) - sum(ns[b] for b in d)) & 0xF

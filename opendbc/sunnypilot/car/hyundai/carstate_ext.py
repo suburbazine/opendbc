@@ -26,6 +26,8 @@ _SP_FLAG_CCNC = HyundaiFlagsSP.CCNC.value
 
 
 class CarStateExt:
+  cruise_btns_msg_canfd: str
+
   def __init__(self, CP, CP_SP):
     self.CP = CP
     self.CP_SP = CP_SP
@@ -59,7 +61,7 @@ class CarStateExt:
 
     return speed_limit
 
-  def update(self, ret: structs.CarState, ret_sp: structs.CarStateSP, can_parsers: dict[StrEnum, CANParser], speed_conv: float) -> None:
+  def update_ext(self, ret: structs.CarState, ret_sp: structs.CarStateSP, can_parsers: dict[StrEnum, CANParser], speed_conv: float) -> None:
     cp = can_parsers[Bus.pt]
     cp_cam = can_parsers[Bus.cam]
 
@@ -112,7 +114,9 @@ class CarStateExt:
       self.msg_162 = cp_cam.vl["CCNC_0x162"].copy()
       self.mdps = cp.vl["MDPS"].copy()
       self.cruise_info = cp_cam.vl["SCC_CONTROL"].copy()
-      self.cruise_buttons_msg = cp.vl["CRUISE_BUTTONS"].copy()
+      # reading a message adds it to the parser, and one the car doesn't send is never valid
+      if not (cp_flags & _FLAG_CANFD_ALT_BUTTONS):
+        self.cruise_buttons_msg = cp.vl["CRUISE_BUTTONS"].copy()
 
     if (cp_flags & _FLAG_CANFD_ALT_BUTTONS) and (cp_flags & _FLAG_CANFD_LKA_STEER_MSG):
       self.cruise_buttons_msg = cp.vl[self.cruise_btns_msg_canfd].copy()

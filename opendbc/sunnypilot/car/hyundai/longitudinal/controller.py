@@ -9,7 +9,6 @@ from collections import deque
 from dataclasses import dataclass
 
 from opendbc.car import structs, DT_CTRL
-from opendbc.car.interfaces import CarStateBase
 from opendbc.car.hyundai.values import CarControllerParams, HyundaiFlags
 from opendbc.sunnypilot.car.hyundai.longitudinal.config import SCC14Family
 from opendbc.sunnypilot.car.hyundai.longitudinal.helpers import get_car_config, jerk_limited_integrator
@@ -92,6 +91,7 @@ class LongitudinalState:
   comfort_band_lower: float = 0.0
   stopping: bool = False
   send_scc14: bool = True
+  dec_cmd_act: bool = False
 
 
 class LongitudinalController:
@@ -153,7 +153,7 @@ class LongitudinalController:
     upper_cap, lower_cap = self._jerk_caps(velocity, long_control_state)
     return min(upper, upper_cap), min(lower, lower_cap)
 
-  def calculate_jerk(self, CC: structs.CarControl, CS: CarStateBase, long_control_state: LongCtrlState) -> None:
+  def calculate_jerk(self, CC: structs.CarControl, CS, long_control_state: LongCtrlState) -> None:
     if not self.enabled:
       self.jerk_upper = 3.0 if long_control_state == LongCtrlState.pid else 1.0
       self.jerk_lower = 5.0
@@ -177,39 +177,39 @@ class LongitudinalController:
       return
 
     cfg = self.car_config
-    if self.stopping:
+    ramps = self.scc14 != SCC14Family.ZEROS and self.scc14 != SCC14Family.NONE
+    if self.stopping and ramps:
       self.desired_accel = 0.0
     else:
       accel_cmd = self.accel_cmd
-      if cfg.low_speed_brake_offset > 0.0 and accel_cmd < 0.0 and CS is not None:
-        v_scale = _interp2(CS.out.vEgo, LOW_SPEED_CREEP_V_BP, 1.0, 0.0)
-        a_scale = _interp2(-accel_cmd, LOW_SPEED_CREEP_A_BP, 0.0, 1.0)
-        accel_cmd -= cfg.low_speed_brake_offset * v_scale * a_scale
-      elif accel_cmd > 0.0 and CS is not None:
-        launch_add = 0.0
-        if cfg.launch_accel_offset > 0.0:
-          v_scale = _interp2(CS.out.vEgo, LAUNCH_ACCEL_V_BP, 1.0, 0.0)
-          a_scale = _interp2(accel_cmd, LAUNCH_ACCEL_A_BP, 0.0, 1.0)
-          launch_add = cfg.launch_accel_offset * v_scale * a_scale
-        deadband_add = 0.0
-        if cfg.low_accel_deadband_offset > 0.0:
-          d_scale = _interp(accel_cmd, LOW_ACCEL_DEADBAND_BP, LOW_ACCEL_DEADBAND_V)
-          deadband_add = cfg.low_accel_deadband_offset * d_scale
-        accel_cmd += launch_add if launch_add >= deadband_add else deadband_add
+      if not self.stopping and CS is not None:
+        if cfg.low_speed_brake_offset > 0.0 and accel_cmd < 0.0:
+          v_scale = _interp2(CS.out.vEgo, LOW_SPEED_CREEP_V_BP, 1.0, 0.0)
+          a_scale = _interp2(-accel_cmd, LOW_SPEED_CREEP_A_BP, 0.0, 1.0)
+          accel_cmd -= cfg.low_speed_brake_offset * v_scale * a_scale
+        elif accel_cmd > 0.0:
+          launch_add = 0.0
+          if cfg.launch_accel_offset > 0.0:
+            v_scale = _interp2(CS.out.vEgo, LAUNCH_ACCEL_V_BP, 1.0, 0.0)
+            a_scale = _interp2(accel_cmd, LAUNCH_ACCEL_A_BP, 0.0, 1.0)
+            launch_add = cfg.launch_accel_offset * v_scale * a_scale
+          deadband_add = 0.0
+          if cfg.low_accel_deadband_offset > 0.0:
+            d_scale = _interp(accel_cmd, LOW_ACCEL_DEADBAND_BP, LOW_ACCEL_DEADBAND_V)
+            deadband_add = cfg.low_accel_deadband_offset * d_scale
+          accel_cmd += launch_add if launch_add >= deadband_add else deadband_add
       if accel_cmd < _ACCEL_MIN:
         accel_cmd = _ACCEL_MIN
       if accel_cmd > _ACCEL_MAX:
         accel_cmd = _ACCEL_MAX
       self.desired_accel = float(accel_cmd)
-    # radars that send no jerk fields send the request itself
-    scc14 = cfg.scc14
-    if scc14 != SCC14Family.ZEROS and scc14 != SCC14Family.NONE:
+    if ramps:
       self.actual_accel = jerk_limited_integrator(self.desired_accel, self.accel_last, self.jerk_upper, self.jerk_lower, DT)
     else:
       self.actual_accel = self.desired_accel
     self.accel_last = self.actual_accel
 
-  def calculate_comfort_band(self, CC: structs.CarControl, CS: CarStateBase) -> None:
+  def calculate_comfort_band(self, CC: structs.CarControl, CS) -> None:
     self.comfort_band_upper = self.comfort_band_lower = 0.0
     if not self.enabled or not CC.longActive:
       return
@@ -231,9 +231,10 @@ class LongitudinalController:
       comfort_band_lower=self.comfort_band_lower,
       stopping=self.stopping,
       send_scc14=self.scc14 != SCC14Family.NONE,
+      dec_cmd_act=self.enabled and self.stopping and self.car_config.stop_dec_cmd_act,
     )
 
-  def update(self, CC: structs.CarControl, CS: CarStateBase) -> None:
+  def update_longitudinal(self, CC: structs.CarControl, CS) -> None:
     long_control_state = CC.actuators.longControlState
     self.accel_cmd = CC.actuators.accel
     self.lead_distance_bars = CC.hudControl.leadDistanceBars

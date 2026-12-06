@@ -109,7 +109,7 @@ class LeadDataCarController:
       self._lead_off_counter = counter
       self._lead_on_counter = 0  # reset opposite counter
 
-  def update(self, CC_SP: structs.CarControlSP) -> None:
+  def update_lead_data(self, CC_SP: structs.CarControlSP) -> None:
     self.lead_one = CC_SP.leadOne
     self.lead_two = CC_SP.leadTwo
 

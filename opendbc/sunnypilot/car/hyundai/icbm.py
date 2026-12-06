@@ -65,7 +65,7 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
 
     return can_sends
 
-  def update(self, CS, CC_SP, packer, frame, last_button_frame, CAN) -> list[CanData]:
+  def update_icbm(self, CS, CC_SP, packer, frame, last_button_frame, CAN) -> list[CanData]:
     self.CC_SP = CC_SP
     icbm = CC_SP.intelligentCruiseButtonManagement
     self.ICBM = icbm

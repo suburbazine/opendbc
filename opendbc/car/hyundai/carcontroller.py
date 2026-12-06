@@ -94,11 +94,11 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     frame = self.frame
     cp_flags = self.CP.flags
     openpilot_long = self.CP.openpilotLongitudinalControl
-    EsccCarController.update(self, CS)
-    LeadDataCarController.update(self, CC_SP)
-    MadsCarController.update(self, self.CP, CC, CC_SP, frame)
+    EsccCarController.update_escc(self, CS)
+    LeadDataCarController.update_lead_data(self, CC_SP)
+    MadsCarController.update_mads(self, self.CP, CC, CC_SP, frame)
     if (frame & 1) == 0:
-      LongitudinalController.update(self, CC, CS)
+      LongitudinalController.update_longitudinal(self, CC, CS)
 
     actuators = CC.actuators
     hud_control = CC.hudControl
@@ -154,7 +154,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     if cp_flags & _FLAG_CANFD:
       can_sends.extend(self.create_canfd_msgs(apply_steer_req, apply_torque, set_speed_in_units, accel,
                                               stopping, hud_control, CS, CC))
-      ccnc_msgs = CcncCarController.update(self, CS, CC)
+      ccnc_msgs = CcncCarController.update_ccnc(self, CS, CC)
       if ccnc_msgs:
         can_sends.extend(ccnc_msgs)
     else:
@@ -166,7 +166,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
                                             stopping, hud_control, actuators, CS, CC))
 
     # Intelligent Cruise Button Management
-    icbm_sends = IntelligentCruiseButtonManagementInterface.update(self, CS, CC_SP, self.packer, frame, self.last_button_frame, self.CAN)
+    icbm_sends = IntelligentCruiseButtonManagementInterface.update_icbm(self, CS, CC_SP, self.packer, frame, self.last_button_frame, self.CAN)
     if icbm_sends:
       can_sends.extend(icbm_sends)
 

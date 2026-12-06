@@ -31,6 +31,7 @@ class CarTuningConfig:
   low_speed_brake_offset: float = 0.0  # m/s^2 added to braking below ~8 km/h to overcome AT idle creep
   launch_accel_offset: float = 0.0  # m/s^2 added near standstill to clear ESC standstill-hold release deadband
   low_accel_deadband_offset: float = 0.0  # m/s^2 added to light positive accel (+0.05..+0.30) to linearize throttle deadband
+  stop_dec_cmd_act: bool = False  # SCC12 CF_VSM_DecCmdAct while stopping
 
 
 # Default configurations for different car types
@@ -82,6 +83,7 @@ CAR_SPECIFIC_CONFIGS: dict[str, CarTuningConfig] = {
   CAR.KIA_SORENTO: CarTuningConfig(scc14=SCC14Family.NONE),
   CAR.KIA_STINGER: CarTuningConfig(
     scc14=SCC14Family.NONE,
+    stop_dec_cmd_act=True,
     low_speed_brake_offset=0.60,
     launch_accel_offset=0.45,
     low_accel_deadband_offset=0.08,

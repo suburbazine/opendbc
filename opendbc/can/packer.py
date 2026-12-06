@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from math import floor
 
 from opendbc.car.carlog import carlog
@@ -9,9 +10,10 @@ class CANPacker:
     self.dbc = DBC(dbc_name)
     self.counters: dict[int, int] = {}
 
-  def _pack_msg(self, msg: Msg, values: dict[str, float]) -> bytearray:
+  def _pack_msg(self, msg: Msg, values: Mapping[str, float]) -> bytearray:
     address = msg.address
     sigs = msg.sigs
+    counter_sigs = msg.counter_sigs
     counter_set = False
     if msg._fast_le_pack:
       raw_int = 0
@@ -26,13 +28,23 @@ class CANPacker:
           ival = floor((value - sig.offset) / sig.factor + 0.5)
         raw_int |= (ival & sig._mask) << sig.lsb
         if sig._is_counter:
-          self.counters[address] = int(value)
           counter_set = True
-      sig_counter = msg.counter_sig
-      if sig_counter is not None and not counter_set:
-        cnt = self.counters.get(address, 0)
-        raw_int |= (cnt & sig_counter._mask) << sig_counter.lsb
-        self.counters[address] = (cnt + 1) & sig_counter._mask
+      if counter_sigs:
+        if counter_set:
+          if len(counter_sigs) == 1:
+            sc = counter_sigs[0]
+            self.counters[address] = (raw_int >> sc.lsb) & sc._mask
+          else:
+            self.counters[address] = sum((((raw_int >> sc.lsb) & sc._mask) << sc.counter_shift) for sc in counter_sigs)
+        else:
+          cnt = self.counters.get(address, 0)
+          if len(counter_sigs) == 1:
+            sc = counter_sigs[0]
+            raw_int |= (cnt & sc._mask) << sc.lsb
+          else:
+            for sc in counter_sigs:
+              raw_int |= ((cnt >> sc.counter_shift) & sc._mask) << sc.lsb
+          self.counters[address] = (cnt + 1) % (counter_sigs[0].max_counter + 1)
       dat = bytearray(raw_int.to_bytes(msg.size, 'little'))
     else:
       dat = bytearray(msg.size)
@@ -49,27 +61,28 @@ class CANPacker:
           ival = (1 << sig.size) + ival
         set_value(dat, sig, ival)
         if sig._is_counter:
-          self.counters[address] = int(value)
           counter_set = True
-      sig_counter = msg.counter_sig
-      if sig_counter is not None and not counter_set:
-        cnt = self.counters.get(address, 0)
-        set_value(dat, sig_counter, cnt)
-        self.counters[address] = (cnt + 1) & sig_counter._mask
-    sig_checksum = msg.checksum_sig
-    if sig_checksum is not None and sig_checksum.calc_checksum is not None:
+      if counter_sigs:
+        if counter_set:
+          self.counters[address] = sum(s.get_raw_value(dat) << s.counter_shift for s in counter_sigs)
+        else:
+          cnt = self.counters.get(address, 0)
+          for sc in counter_sigs:
+            set_value(dat, sc, cnt >> sc.counter_shift)
+          self.counters[address] = (cnt + 1) % (counter_sigs[0].max_counter + 1)
+    for sig_checksum in msg.checksum_sigs:
       checksum = sig_checksum.calc_checksum(address, sig_checksum, dat)
       set_value(dat, sig_checksum, checksum)
     return dat
 
-  def pack(self, address: int, values: dict[str, float]) -> bytearray:
+  def pack(self, address: int, values: Mapping[str, float]) -> bytearray:
     msg = self.dbc.addr_to_msg.get(address)
     if msg is None:
       carlog.error(f"msg not found for {address=}")
       return bytearray()
     return self._pack_msg(msg, values)
 
-  def make_can_msg(self, name_or_addr, bus: int, values: dict[str, float]):
+  def make_can_msg(self, name_or_addr, bus: int, values: Mapping[str, float]):
     if isinstance(name_or_addr, int):
       msg = self.dbc.addr_to_msg.get(name_or_addr)
       if msg is None:
@@ -82,8 +95,8 @@ class CANPacker:
         return 0, b'', bus
     if msg.size == 0:
       return 0, b'', bus
-    # Direct bytes path when all-LE non-overlapping with no DBC checksum (avoids bytearray + copy)
-    if msg._fast_le_pack and (msg.checksum_sig is None or msg.checksum_sig.calc_checksum is None):
+    # Direct bytes path when all-LE non-overlapping with no DBC checksum & <=1 counter (avoids bytearray + copy)
+    if msg._fast_le_pack and not msg.checksum_sigs and len(msg.counter_sigs) <= 1:
       address = msg.address
       sigs = msg.sigs
       raw_int = 0
@@ -99,13 +112,13 @@ class CANPacker:
           ival = floor((value - sig.offset) / sig.factor + 0.5)
         raw_int |= (ival & sig._mask) << sig.lsb
         if sig._is_counter:
-          self.counters[address] = int(value)
+          self.counters[address] = ival & sig._mask
           counter_set = True
       sig_counter = msg.counter_sig
       if sig_counter is not None and not counter_set:
         cnt = self.counters.get(address, 0)
         raw_int |= (cnt & sig_counter._mask) << sig_counter.lsb
-        self.counters[address] = (cnt + 1) & sig_counter._mask
+        self.counters[address] = (cnt + 1) % (sig_counter.max_counter + 1)
       return address, raw_int.to_bytes(msg.size, 'little'), bus
     dat = self._pack_msg(msg, values)
     return msg.address, bytes(dat), bus
