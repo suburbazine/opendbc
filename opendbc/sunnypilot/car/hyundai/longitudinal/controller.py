@@ -204,9 +204,11 @@ class LongitudinalController:
         elif accel_cmd > 0.0:
           launch_add = 0.0
           if cfg.launch_accel_offset > 0.0:
-            v_scale = _interp2(v_ego, LAUNCH_ACCEL_V_BP, 1.0, 0.0)
-            a_scale = _interp2(accel_cmd, LAUNCH_ACCEL_A_BP, 0.0, 1.0)
-            launch_add = cfg.launch_accel_offset * v_scale * a_scale
+            shortfall = cfg.launch_accel_offset - accel_cmd
+            if shortfall > 0.0:
+              v_scale = _interp2(v_ego, LAUNCH_ACCEL_V_BP, 1.0, 0.0)
+              a_scale = _interp2(accel_cmd, LAUNCH_ACCEL_A_BP, 0.0, 1.0)
+              launch_add = shortfall * v_scale * a_scale
           deadband_add = 0.0
           if cfg.low_accel_deadband_offset > 0.0:
             dv_scale = _interp2(v_ego, LOW_ACCEL_DEADBAND_V_BP, 1.0, 0.0)

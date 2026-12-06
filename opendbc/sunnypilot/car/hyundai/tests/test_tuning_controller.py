@@ -257,39 +257,33 @@ class TestSCC14Families(ControllerTest):
 
   def test_launch_and_low_accel_offset_stinger(self):
     self.drive("KIA_STINGER")
-    # At standstill: ignore tiny noise <= 0.02, ramp up launch_accel_offset across 0.02..0.12
+    # At standstill: ignore tiny noise <= 0.02, smoothly bring small commands up to launch floor (0.42)
+    # without stacking on top of already-strong commands (prevents 3.3T 1st-gear launch surges)
     self.CS.out.vEgo = 0.0
     self.assertAlmostEqual(self.step(0.02).actual_accel, 0.02)
-    self.assertAlmostEqual(self.step(0.07).actual_accel, 0.295)
-    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.57)
+    self.assertAlmostEqual(self.step(0.07).actual_accel, 0.245)
+    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.42)
+    self.assertAlmostEqual(self.step(0.30).actual_accel, 0.42)
+    self.assertAlmostEqual(self.step(0.42).actual_accel, 0.42)
+    self.assertAlmostEqual(self.step(0.63).actual_accel, 0.63)
     # Clipped strictly to CarControllerParams.ACCEL_MAX (2.0)
-    self.assertAlmostEqual(self.step(1.80).actual_accel, 2.0)
+    self.assertAlmostEqual(self.step(2.50).actual_accel, 2.0)
 
     # Standstill hold (StopReq=1): never injects launch offset, with CF_VSM_DecCmdAct=1
     t = self.step(0.20, LongCtrlState.stopping)
     self.assertEqual((t.stopping, t.dec_cmd_act, t.desired_accel, t.actual_accel), (True, True, 0.20, 0.20))
 
-    # Speed fadeout across 0.5..1.8 m/s
+    # Speed fadeout of launch floor across 0.5..1.8 m/s
     self.CS.out.vEgo = 1.15
-    self.assertAlmostEqual(self.step(0.50).actual_accel, 0.725)
+    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.27)
     self.CS.out.vEgo = 1.8
-    self.assertAlmostEqual(self.step(0.50).actual_accel, 0.50)
+    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.12)
 
-    # Low-speed moving (<= 4 m/s): low_accel_deadband_offset fills +0.02..+0.50 and leaves >= 0.50 untouched
+    # Above launch fadeout: zero positive deadband inflation (Stinger ESC tracks 1:1)
     self.CS.out.vEgo = 3.0
-    self.assertAlmostEqual(self.step(0.02).actual_accel, 0.02)
-    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.20)
-    self.assertAlmostEqual(self.step(0.25).actual_accel, 0.33)
-    self.assertAlmostEqual(self.step(0.375).actual_accel, 0.415)
-    self.assertAlmostEqual(self.step(0.50).actual_accel, 0.50)
-    self.assertAlmostEqual(self.step(1.50).actual_accel, 1.50)
-
-    # Speed fadeout of low_accel_deadband_offset across 4.0..8.0 m/s (cruise tracks ESC 1:1 with zero over-gain)
-    self.CS.out.vEgo = 6.0
-    self.assertAlmostEqual(self.step(0.20).actual_accel, 0.24)
+    self.assertAlmostEqual(self.step(0.25).actual_accel, 0.25)
     self.CS.out.vEgo = 10.0
     self.assertAlmostEqual(self.step(0.20).actual_accel, 0.20)
-    self.assertAlmostEqual(self.step(0.12).actual_accel, 0.12)
 
     # Mid-brake deadband bridge across -0.22..-0.85 m/s^2 above creep speed (>= 4 m/s)
     self.CS.out.vEgo = 15.0
@@ -297,6 +291,19 @@ class TestSCC14Families(ControllerTest):
     self.assertAlmostEqual(self.step(-0.50).actual_accel, -0.62)
     self.assertAlmostEqual(self.step(-0.85).actual_accel, -0.85)
     self.assertAlmostEqual(self.step(-1.50).actual_accel, -1.50)
+
+    # Full emergency braking (-3.5 m/s^2) reaches SCC12 aReqRaw/aReqValue on the very first frame (zero jerk ramp)
+    t_emg = self.step(-3.50)
+    self.assertEqual((t_emg.desired_accel, t_emg.actual_accel, t_emg.send_scc14), (-3.5, -3.5, False))
+    packer = CANPacker(DBC[CAR.KIA_STINGER]['pt'])
+    msgs = create_acc_commands(packer, True, -3.5, 1.0, 0, CanLeadData(1, 8.0, -10.0, True),
+                               SimpleNamespace(leadDistanceBars=2), 60, False, False, True,
+                               SimpleNamespace(flags=HyundaiFlags.USE_FCA), True, t_emg)
+    scc12 = next(dat for addr, dat, _ in msgs if addr == 0x421)
+    a_raw = ((scc12[3] | ((scc12[4] & 0x7) << 8)) - 1023) * 0.01
+    a_val = (((scc12[4] >> 5) | (scc12[5] << 3)) - 1023) * 0.01
+    self.assertAlmostEqual(a_raw, -3.5, places=2)
+    self.assertAlmostEqual(a_val, -3.5, places=2)
 
     # Stinger gentle closed-loop kiV tune applied cleanly via get_longitudinal_tune
     cp_stinger = SimpleNamespace(carFingerprint=CAR.KIA_STINGER, longitudinalActuatorDelay=0.0,
