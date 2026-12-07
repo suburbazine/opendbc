@@ -43,7 +43,7 @@ def create_lkas11(packer, frame, CP, apply_torque, steer_req,
                   torque_fault, lkas11, sys_warning, sys_state, enabled,
                   left_lane, right_lane,
                   left_lane_depart, right_lane_depart,
-                  lkas_icon):
+                  lkas_icon, hba_sys_state: int | None = None):
   values = {
     "CF_Lkas_LdwsActivemode": lkas11["CF_Lkas_LdwsActivemode"],
     "CF_Lkas_LdwsSysState": sys_state,
@@ -52,7 +52,7 @@ def create_lkas11(packer, frame, CP, apply_torque, steer_req,
     "CF_Lkas_LdwsRHWarning": right_lane_depart,
     "CF_Lkas_HbaLamp": lkas11["CF_Lkas_HbaLamp"],
     "CF_Lkas_FcwBasReq": lkas11["CF_Lkas_FcwBasReq"],
-    "CF_Lkas_HbaSysState": lkas11["CF_Lkas_HbaSysState"],
+    "CF_Lkas_HbaSysState": lkas11["CF_Lkas_HbaSysState"] if hba_sys_state is None else hba_sys_state,
     "CF_Lkas_FcwOpt": lkas11["CF_Lkas_FcwOpt"],
     "CF_Lkas_HbaOpt": lkas11["CF_Lkas_HbaOpt"],
     "CF_Lkas_FcwSysState": lkas11["CF_Lkas_FcwSysState"],

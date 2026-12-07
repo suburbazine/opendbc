@@ -3,6 +3,7 @@ from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
+from opendbc.car.hyundai.hba_ipc import read_hba_override
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 from opendbc.car.interfaces import CarControllerBase
@@ -89,6 +90,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
     self.cancel_counter = 0
+    self._hba_override_state: int | None = None
 
   def update(self, CC, CC_SP, CS, now_nanos):
     frame = self.frame
@@ -187,11 +189,17 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     sys_warning, sys_state, left_lane_warning, right_lane_warning = process_hud_alert(CC.enabled, self.car_fingerprint,
                                                                                       hud_control)
 
+    # Smart HBA override (strictly gated on Auto HBA stalk + low beams + no manual high-beam switch)
+    if not (CS.hba_control_mode and CS.headlamp_low and not CS.headlamp_high_sw):
+      self._hba_override_state = None
+    elif frame % 5 == 0:
+      self._hba_override_state = read_hba_override()
+
     can_sends = [hyundaican.create_lkas11(self.packer, frame, self.CP, apply_torque, apply_steer_req,
                                           torque_fault, CS.lkas11, sys_warning, sys_state, CC.enabled,
                                           hud_control.leftLaneVisible, hud_control.rightLaneVisible,
                                           left_lane_warning, right_lane_warning,
-                                          self.lkas_icon)]
+                                          self.lkas_icon, hba_sys_state=self._hba_override_state)]
 
     # Button messages
     if not openpilot_long:

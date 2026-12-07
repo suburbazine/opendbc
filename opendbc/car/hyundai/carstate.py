@@ -4,6 +4,7 @@ import math
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.hyundai.hba_ipc import write_hba_car_state
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
 from opendbc.car.interfaces import CarStateBase
@@ -82,6 +83,11 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
                                  "CRUISE_BUTTONS"
     self.is_metric = False
     self.buttons_counter = 0
+    self.hba_control_mode = False
+    self.headlamp_low = False
+    self.headlamp_high = False
+    self.headlamp_high_sw = False
+    self._hba_ipc_counter = 0
 
     self.cruise_info = {}
 
@@ -228,6 +234,21 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     # save the entire LKAS11 and CLU11
     self.lkas11 = cp_cam_vl["LKAS11"].copy()
     self.clu11 = clu11.copy()
+    self.hba_control_mode = bool(cgw1.get("CF_Gway_HBAControlMode", 0))
+    self.headlamp_low = bool(cgw1.get("CF_Gway_HeadLampLow", 0))
+    self.headlamp_high = bool(cgw1.get("CF_Gway_HeadLampHigh", 0))
+    self.headlamp_high_sw = bool(cgw1.get("CF_Gway_HLpHighSw", 0))
+    self._hba_ipc_counter += 1
+    if self._hba_ipc_counter >= 5:
+      self._hba_ipc_counter = 0
+      write_hba_car_state(
+        self.hba_control_mode,
+        self.headlamp_low,
+        self.headlamp_high,
+        self.headlamp_high_sw,
+        int(self.lkas11.get("CF_Lkas_HbaSysState", 0)),
+        int(self.lkas11.get("CF_Lkas_HbaLamp", 0)),
+      )
     self.steer_state = mdps12["CF_Mdps_ToiActive"]  # 0 NOT ACTIVE, 1 ACTIVE
     prev_cruise_buttons = self.cruise_buttons[-1]
     prev_main_buttons = self.main_buttons[-1]
