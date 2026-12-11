@@ -208,11 +208,16 @@ class CarInterfaceBase(ABC, CarInterfaceBaseSP):
     return ret
 
   @staticmethod
+  def get_disabled_ecus(CP: structs.CarParams, CP_SP: structs.CarParamsSP) -> list[tuple[int, int, int | None]]:
+    """Return list of (addr, bus, sub_addr) ECUs silenced by init() for graceful shutdown handback."""
+    return []
+
+  @staticmethod
   def init(CP: structs.CarParams, CP_SP: structs.CarParamsSP, can_recv: CanRecvCallable, can_send: CanSendCallable):
     """Used to disable longitudinal ECUs as needed"""
 
   @staticmethod
-  def deinit(CP: structs.CarParams, can_recv: CanRecvCallable, can_send: CanSendCallable):
+  def deinit(CP: structs.CarParams, CP_SP: structs.CarParamsSP, can_recv: CanRecvCallable, can_send: CanSendCallable):
     """Used to re-enable longitudinal ECUs as needed"""
 
   @staticmethod
