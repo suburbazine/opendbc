@@ -3,6 +3,7 @@ import math
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.interfaces import RadarInterfaceBase
+from opendbc.car.hyundai.radar_ext_ipc import write_mando_radar_ext
 from opendbc.car.hyundai.values import DBC
 
 from opendbc.sunnypilot.car.hyundai.radar_interface_ext import RadarInterfaceExt
@@ -45,6 +46,7 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
     radians = math.radians
     cos = math.cos
     sin = math.sin
+    ext_tracks = []
     for addr, track_name in _RADAR_TRACK_ADDRS:
       msg = rcp_vl[track_name]
 
@@ -54,17 +56,29 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
         pts[addr] = pt
         self.track_id += 1
 
-      state = msg['STATE']
+      state = int(msg['STATE'])
       if state == 3 or state == 4:
-        azimuth = radians(msg['AZIMUTH'])
+        # Mando front radar DBC defines AZIMUTH at 0.2 deg/LSB while true hardware LSB is 0.1 deg.
+        # Halving azimuth before cos/sin removes cos(2*theta) foreshortening on wide off-lane tracks.
+        azimuth = radians(0.5 * msg['AZIMUTH'])
         long_dist = msg['LONG_DIST']
+        rel_accel = msg.get('REL_ACCEL', 0.0)
         pt = pts[addr]
         pt.dRel = cos(azimuth) * long_dist
-        pt.yRel = 0.5 * -sin(azimuth) * long_dist
+        pt.yRel = -sin(azimuth) * long_dist
         pt.vRel = msg['REL_SPEED']
-
+        pt.aRel = rel_accel
+        ext_tracks.append((
+          pt.trackId,
+          int(msg.get('UNKNOWN_1', 0)),
+          state,
+          int(msg.get('STATE_2', 0)),
+          addr - RADAR_START_ADDR,
+          rel_accel,
+        ))
       else:
         del pts[addr]
 
+    write_mando_radar_ext(ext_tracks)
     ret.points = list(pts.values())
     return ret
