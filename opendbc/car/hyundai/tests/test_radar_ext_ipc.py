@@ -96,12 +96,13 @@ class TestMandoRadarExtIpc(unittest.TestCase):
 
     self.assertEqual(len(ret.points), 1)
     pt = ret.points[0]
-    self.assertEqual(pt.trackId, 10)
+    # 0x500..0x504 each allocate and discard a track_id before 0x505 gets 10 + 5 = 15
+    self.assertEqual(pt.trackId, 15)
     self.assertAlmostEqual(pt.dRel, 30.0 * math.cos(math.radians(20.0)), places=4)
     self.assertAlmostEqual(pt.yRel, -30.0 * math.sin(math.radians(20.0)), places=4)
     self.assertAlmostEqual(pt.vRel, -2.5, places=4)
     self.assertEqual(len(captured), 1)
-    self.assertEqual(captured[0], [(10, 11, 3, 3, 5, -1.24)])
+    self.assertEqual(captured[0], [(15, 11, 3, 3, 5, -1.24)])
     self.assertIsInstance(MandoTrackMeta(10, 11, 3, 3, 5, -1.24), MandoTrackMeta)
 
 
