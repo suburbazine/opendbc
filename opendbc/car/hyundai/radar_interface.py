@@ -67,7 +67,6 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
         pt.dRel = cos(azimuth) * long_dist
         pt.yRel = -sin(azimuth) * long_dist
         pt.vRel = msg['REL_SPEED']
-        pt.aRel = rel_accel
         ext_tracks.append((
           pt.trackId,
           int(msg.get('UNKNOWN_1', 0)),

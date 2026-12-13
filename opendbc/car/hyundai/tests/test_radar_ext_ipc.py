@@ -100,7 +100,6 @@ class TestMandoRadarExtIpc(unittest.TestCase):
     self.assertAlmostEqual(pt.dRel, 30.0 * math.cos(math.radians(20.0)), places=4)
     self.assertAlmostEqual(pt.yRel, -30.0 * math.sin(math.radians(20.0)), places=4)
     self.assertAlmostEqual(pt.vRel, -2.5, places=4)
-    self.assertAlmostEqual(pt.aRel, -1.24, places=4)
     self.assertEqual(len(captured), 1)
     self.assertEqual(captured[0], [(10, 11, 3, 3, 5, -1.24)])
     self.assertIsInstance(MandoTrackMeta(10, 11, 3, 3, 5, -1.24), MandoTrackMeta)
