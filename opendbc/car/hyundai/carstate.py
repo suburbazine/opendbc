@@ -4,6 +4,18 @@ import math
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.hyundai.adas_ext_ipc import (
+  AVAIL_AVM,
+  AVAIL_BSM,
+  AVAIL_FCA,
+  AVAIL_LKAS12,
+  AVAIL_MFC,
+  AVAIL_PARKING,
+  DEFAULT_FCA_TTC_MS,
+  HYUNDAI_ADAS_EXT_PATH,
+  HyundaiAdasExt,
+  write_hyundai_adas_ext,
+)
 from opendbc.car.hyundai.hba_ipc import write_hba_car_state
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
@@ -44,7 +56,32 @@ _FLAG_CANFD_CAMERA_SCC = HyundaiFlags.CANFD_CAMERA_SCC.value
 _FLAG_CANFD_LKA_STEER_MSG = HyundaiFlags.CANFD_LKA_STEER_MSG.value
 _FLAG_CANFD_LKA_STEER_MSG_ALT = HyundaiFlags.CANFD_LKA_STEER_MSG_ALT.value
 _SP_FLAG_NON_SCC = HyundaiFlagsSP.NON_SCC.value
+_SP_FLAG_NON_SCC_NO_FCA = HyundaiFlagsSP.NON_SCC_NO_FCA.value
+_SP_FLAG_NON_SCC_RADAR_FCA = HyundaiFlagsSP.NON_SCC_RADAR_FCA.value
+_SP_FLAG_HAS_LKAS12 = HyundaiFlagsSP.HAS_LKAS12.value
 _SP_FLAG_CCNC = HyundaiFlagsSP.CCNC.value
+
+_ADAS_MSG_MAX_AGE_NS = 1_000_000_000
+_AVM_MSG_MAX_AGE_NS = 2_500_000_000
+
+
+def _register_optional_msg(parser: CANParser, msg_name: str) -> None:
+  msg = parser.dbc.name_to_msg.get(msg_name)
+  if msg is not None and msg.address not in parser.addresses:
+    parser._add_message(msg_name, math.nan)
+
+
+def _get_fresh_msg(parser: CANParser, msg_name: str, max_age_ns: int = _ADAS_MSG_MAX_AGE_NS) -> dict[str, float] | None:
+  msg = parser.dbc.name_to_msg.get(msg_name)
+  if msg is None:
+    return None
+  state = parser.message_states.get(msg.address)
+  if state is None or state.first_seen_nanos == 0:
+    return None
+  last_update = parser._last_update_nanos
+  if last_update > 0 and (last_update - state._last_ts) > max_age_ns:
+    return None
+  return dict.__getitem__(parser.vl, msg.address)
 
 
 class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
@@ -88,6 +125,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     self.headlamp_high = False
     self.headlamp_high_sw = False
     self._hba_ipc_counter = 0
+    self._adas_ext_path = HYUNDAI_ADAS_EXT_PATH
 
     self.cruise_info = {}
 
@@ -249,6 +287,9 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
         int(self.lkas11.get("CF_Lkas_HbaSysState", 0)),
         int(self.lkas11.get("CF_Lkas_HbaLamp", 0)),
       )
+      adas_ext = self._build_adas_ext(cp, cp_cam)
+      if adas_ext.avail_mask:
+        write_hyundai_adas_ext(adas_ext, path=self._adas_ext_path)
     self.steer_state = mdps12["CF_Mdps_ToiActive"]  # 0 NOT ACTIVE, 1 ACTIVE
     prev_cruise_buttons = self.cruise_buttons[-1]
     prev_main_buttons = self.main_buttons[-1]
@@ -419,11 +460,175 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).CAM),
     }
 
+  def _fca_parser(self, cp: CANParser, cp_cam: CANParser) -> CANParser:
+    if self.CP_SP.flags & _SP_FLAG_NON_SCC:
+      return cp if (self.CP_SP.flags & _SP_FLAG_NON_SCC_RADAR_FCA) else cp_cam
+    return cp_cam if (self.CP.flags & _FLAG_CAMERA_SCC) else cp
+
+  def _build_adas_ext(self, cp: CANParser, cp_cam: CANParser) -> HyundaiAdasExt:
+    avail_mask = 0
+
+    bsm_stat = bsm_ind_left = bsm_ind_right = 0
+    bsm_rcta_stat = bsm_rcta_left = bsm_rcta_right = 0
+    bsm_rcw_stat = bsm_rcw_warning = bsm_sound_warn_stat = 0
+    bsm_corner_warn_mask = bsm_clu_sound_warn = 0
+    lca11 = _get_fresh_msg(cp, "LCA11")
+    if lca11 is not None:
+      avail_mask |= AVAIL_BSM
+      bsm_stat = int(lca11.get("CF_Lca_Stat", 0))
+      bsm_ind_left = int(lca11.get("CF_Lca_IndLeft", 0))
+      bsm_ind_right = int(lca11.get("CF_Lca_IndRight", 0))
+      bsm_rcta_stat = int(lca11.get("CF_Rcta_Stat", 0))
+      bsm_rcta_left = int(lca11.get("CF_RCTA_IndLeft", 0))
+      bsm_rcta_right = int(lca11.get("CF_RCTA_IndRight", 0))
+      bsm_rcw_stat = int(lca11.get("CF_Rcw_Stat", 0))
+      bsm_rcw_warning = int(lca11.get("CF_RCW_Warning", 0))
+      bsm_sound_warn_stat = int(lca11.get("CF_Lca_SndWan_Stat", 0))
+      bsm_corner_warn_mask = (
+        (1 if lca11.get("CF_FL_SndWan", 0) else 0)
+        | (2 if lca11.get("CF_FR_SndWan", 0) else 0)
+        | (4 if lca11.get("CF_RL_SndWan", 0) else 0)
+        | (8 if lca11.get("CF_RR_SndWan", 0) else 0)
+      )
+      bsm_clu_sound_warn = 1 if lca11.get("CF_SndWarnForClu", 0) else 0
+
+    pas_option = pas_system_on = pas_distance_mode = 0
+    pas_fl = pas_fc = pas_fr = pas_rl = pas_rc = pas_rr = 0
+    pas_front_sound = pas_rear_sound = pas_check_sound = 0
+    pas11 = _get_fresh_msg(cp, "PAS11")
+    if pas11 is not None:
+      avail_mask |= AVAIL_PARKING
+      pas_option = int(pas11.get("CF_Gway_PASOption", 0))
+      pas_system_on = int(pas11.get("CF_Gway_PASSystemOn", 0))
+      pas_distance_mode = int(pas11.get("CF_Gway_PASDistance", 0))
+      pas_fl = int(pas11.get("CF_Gway_PASDisplayFLH", 0))
+      pas_fc = int(pas11.get("CF_Gway_PASDisplayFCTR", 0))
+      pas_fr = int(pas11.get("CF_Gway_PASDisplayFRH", 0))
+      pas_rl = int(pas11.get("CF_Gway_PASDisplayRLH", 0))
+      pas_rc = int(pas11.get("CF_Gway_PASDisplayRCTR", 0))
+      pas_rr = int(pas11.get("CF_Gway_PASDisplayRRH", 0))
+      pas_front_sound = int(pas11.get("CF_Gway_PASFsound", 0))
+      pas_rear_sound = int(pas11.get("CF_Gway_PASRsound", 0))
+      pas_check_sound = int(pas11.get("CF_Gway_PASCheckSound", 0))
+
+    avm_view = avm_ready = 0
+    avm_msg = _get_fresh_msg(cp, "AVM_HU_PE_00", max_age_ns=_AVM_MSG_MAX_AGE_NS)
+    if avm_msg is not None:
+      avail_mask |= AVAIL_AVM
+      avm_view = int(avm_msg.get("AVM_View", 0))
+      avm_ready = int(avm_msg.get("AVM_Ready", 0))
+
+    mfc_fcw_sys_state = mfc_fcw_warning = mfc_fcw_bas_req = 0
+    mfc_fusion_state = mfc_ldws_left_warning = mfc_ldws_right_warning = 0
+    mfc_sys_warning = mfc_hba_sys_state = mfc_hba_lamp = 0
+    lkas11_msg = _get_fresh_msg(cp_cam, "LKAS11")
+    if lkas11_msg is not None:
+      avail_mask |= AVAIL_MFC
+      mfc_fcw_sys_state = int(lkas11_msg.get("CF_Lkas_FcwSysState", 0))
+      mfc_fcw_warning = int(lkas11_msg.get("CF_Lkas_FcwCollisionWarning", 0))
+      mfc_fcw_bas_req = 1 if lkas11_msg.get("CF_Lkas_FcwBasReq", 0) else 0
+      mfc_fusion_state = int(lkas11_msg.get("CF_Lkas_FusionState", 0))
+      mfc_ldws_left_warning = int(lkas11_msg.get("CF_Lkas_LdwsLHWarning", 0))
+      mfc_ldws_right_warning = int(lkas11_msg.get("CF_Lkas_LdwsRHWarning", 0))
+      mfc_sys_warning = int(lkas11_msg.get("CF_Lkas_SysWarning", 0))
+      mfc_hba_sys_state = int(lkas11_msg.get("CF_Lkas_HbaSysState", 0))
+      mfc_hba_lamp = 1 if lkas11_msg.get("CF_Lkas_HbaLamp", 0) else 0
+
+    mfc_daw_status = mfc_tsr_status = mfc_tsr_speed_kph = 0
+    lkas12_msg = _get_fresh_msg(cp_cam, "LKAS12")
+    if lkas12_msg is not None:
+      avail_mask |= AVAIL_LKAS12
+      mfc_daw_status = int(lkas12_msg.get("CF_LkasDawStatus", 0))
+      mfc_tsr_status = int(lkas12_msg.get("CF_LkasTsrStatus", 0))
+      mfc_tsr_speed_kph = int(lkas12_msg.get("CF_Lkas_TsrSpeed_Display_Clu", 0))
+
+    fca_status = fca_warn = fca_cmd_act = fca_stop_req = 0
+    fca_ttc_ms = DEFAULT_FCA_TTC_MS
+    fca_rel_vel_mps = 0.0
+    fca11_msg = _get_fresh_msg(self._fca_parser(cp, cp_cam), "FCA11")
+    if fca11_msg is not None:
+      avail_mask |= AVAIL_FCA
+      fca_status = int(fca11_msg.get("FCA_Status", 0))
+      fca_warn = int(fca11_msg.get("CF_VSM_Warn", 0))
+      fca_cmd_act = 1 if fca11_msg.get("FCA_CmdAct", 0) else 0
+      fca_stop_req = 1 if fca11_msg.get("FCA_StopReq", 0) else 0
+      fca_ttc_ms = int(round(fca11_msg.get("FCA_TimetoCollision", DEFAULT_FCA_TTC_MS)))
+      fca_rel_vel_mps = float(fca11_msg.get("FCA_RelativeVelocity", 0.0))
+
+    return HyundaiAdasExt(
+      avail_mask=avail_mask,
+      bsm_stat=bsm_stat,
+      bsm_ind_left=bsm_ind_left,
+      bsm_ind_right=bsm_ind_right,
+      bsm_rcta_stat=bsm_rcta_stat,
+      bsm_rcta_left=bsm_rcta_left,
+      bsm_rcta_right=bsm_rcta_right,
+      bsm_rcw_stat=bsm_rcw_stat,
+      bsm_rcw_warning=bsm_rcw_warning,
+      bsm_sound_warn_stat=bsm_sound_warn_stat,
+      bsm_corner_warn_mask=bsm_corner_warn_mask,
+      bsm_clu_sound_warn=bsm_clu_sound_warn,
+      pas_option=pas_option,
+      pas_system_on=pas_system_on,
+      pas_distance_mode=pas_distance_mode,
+      pas_fl=pas_fl,
+      pas_fc=pas_fc,
+      pas_fr=pas_fr,
+      pas_rl=pas_rl,
+      pas_rc=pas_rc,
+      pas_rr=pas_rr,
+      pas_front_sound=pas_front_sound,
+      pas_rear_sound=pas_rear_sound,
+      pas_check_sound=pas_check_sound,
+      avm_view=avm_view,
+      avm_ready=avm_ready,
+      mfc_fcw_sys_state=mfc_fcw_sys_state,
+      mfc_fcw_warning=mfc_fcw_warning,
+      mfc_fcw_bas_req=mfc_fcw_bas_req,
+      mfc_fusion_state=mfc_fusion_state,
+      mfc_ldws_left_warning=mfc_ldws_left_warning,
+      mfc_ldws_right_warning=mfc_ldws_right_warning,
+      mfc_sys_warning=mfc_sys_warning,
+      mfc_hba_sys_state=mfc_hba_sys_state,
+      mfc_hba_lamp=mfc_hba_lamp,
+      mfc_daw_status=mfc_daw_status,
+      mfc_tsr_status=mfc_tsr_status,
+      mfc_tsr_speed_kph=mfc_tsr_speed_kph,
+      fca_status=fca_status,
+      fca_warn=fca_warn,
+      fca_cmd_act=fca_cmd_act,
+      fca_stop_req=fca_stop_req,
+      fca_ttc_ms=fca_ttc_ms,
+      fca_rel_vel_mps=fca_rel_vel_mps,
+    )
+
   def get_can_parsers(self, CP, CP_SP):
     if CP.flags & HyundaiFlags.CANFD:
       return self.get_can_parsers_canfd(CP)
 
+    dbc_name = DBC[CP.carFingerprint][Bus.pt]
+    pt_parser = CANParser(dbc_name, [], 0)
+    cam_parser = CANParser(dbc_name, [], 2)
+
+    # Register optional ADAS telemetry messages with ignore_alive=True (math.nan)
+    # so vehicles lacking PAS11, AVM, LKAS12, LCA11, or OEM FCA11 never fail can_valid.
+    _register_optional_msg(pt_parser, "PAS11")
+    _register_optional_msg(pt_parser, "AVM_HU_PE_00")
+    if not (CP.flags & HyundaiFlags.HAS_BSM):
+      _register_optional_msg(pt_parser, "LCA11")
+    if not (CP_SP.flags & HyundaiFlagsSP.HAS_LKAS12):
+      _register_optional_msg(cam_parser, "LKAS12")
+
+    if CP_SP.flags & HyundaiFlagsSP.NON_SCC:
+      fca_parser = pt_parser if (CP_SP.flags & HyundaiFlagsSP.NON_SCC_RADAR_FCA) else cam_parser
+      fca_required = not (CP_SP.flags & HyundaiFlagsSP.NON_SCC_NO_FCA)
+    else:
+      fca_parser = cam_parser if (CP.flags & HyundaiFlags.CAMERA_SCC) else pt_parser
+      fca_required = (not CP.openpilotLongitudinalControl or bool(CP.flags & HyundaiFlags.CAMERA_SCC)) and bool(CP.flags & HyundaiFlags.USE_FCA)
+    if not fca_required:
+      _register_optional_msg(fca_parser, "FCA11")
+
     return {
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 0),
-      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 2),
+      Bus.pt: pt_parser,
+      Bus.cam: cam_parser,
     }
