@@ -14,7 +14,7 @@ Ecu = CarParams.Ecu
 
 
 class CarControllerParams:
-  ACCEL_MIN = -3.5 # m/s^2
+  ACCEL_MIN = -8.0 # m/s^2
   ACCEL_MAX = 2.0 # m/s^2
 
   def __init__(self, CP):
